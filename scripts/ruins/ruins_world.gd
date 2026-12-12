@@ -143,6 +143,7 @@ var _water: MeshInstance3D = null
 var _water_mat: ShaderMaterial = null
 var _core_mat: ShaderMaterial = null
 var _core_lamp: OmniLight3D = null
+var _core_heat_scale := 1.0
 ## The materials dressed in a palette (M6), once a run each, shared by every set with it.
 static var _palette_materials := {}
 var _vault_t := -1.0
@@ -392,8 +393,12 @@ func _push_water() -> void:
 
 ## The graphics settings (scripts/main.gd's apply_quality()): the full skyline or the plain (the giants hidden).
 func apply_quality(g: Dictionary) -> void:
+	var high_skyline: bool = g.get("skyline", true) != false
 	for giant in _giants:
-		giant.visible = g.get("skyline", true) != false
+		giant.visible = high_skyline
+	_core_heat_scale = 1.0 if high_skyline else 0.72
+	if _core_mat != null and _remnant_power > 0.0:
+		_core_mat.set_shader_parameter("heat", _remnant_power * _core_heat_scale)
 
 
 # --- Building. ---
@@ -1403,7 +1408,7 @@ func _step_remnant(delta: float) -> void:
 	if _core_mat != null:
 		# The core (M6): a slow swell of heat under the flicker, never quite steady.
 		var heat: float = on * (0.85 + 0.15 * sin(_remnant_t * 2.3))
-		_core_mat.set_shader_parameter("heat", heat)
+		_core_mat.set_shader_parameter("heat", heat * _core_heat_scale)
 		if _core_lamp != null:
 			_core_lamp.light_energy = CORE_LAMP * heat * ArenaArt.light_level
 	if is_equal_approx(on, _remnant_power):

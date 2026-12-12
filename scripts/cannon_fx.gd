@@ -197,6 +197,8 @@ static func spawn_impact(root: Node, point: Vector3, normal: Vector3, hostile: b
 
 ## Beam visual class: 1.0 SIGKILL rail, 2.0 scatter pellet, 0.0 pulse cannon.
 static func _beam_style(w: Weapon) -> float:
+	if w.beam_style >= 0.0:
+		return clampf(w.beam_style, 0.0, 2.0)
 	if w.beam_lifetime >= 0.4 or bool(w.get("pierce")):
 		return 1.0
 	var pellets = w.get("pellet_count")

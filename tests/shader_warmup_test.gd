@@ -52,7 +52,7 @@ func _list_checks() -> void:
 		var path: String = shader.resource_path
 		_check("%s is listed once" % path.get_file(), not listed.has(path))
 		listed[path] = true
-	var sources := PackedStringArray(["res://scripts/fx/frost_look.gd"])
+	var sources := PackedStringArray(["res://scripts/fx/frost_look.gd", "res://scripts/cannon_fx.gd"])
 	for f in DirAccess.get_files_at("res://scripts/weapons"):
 		if f.ends_with(".gd"):
 			sources.append("res://scripts/weapons/" + f)
@@ -63,6 +63,7 @@ func _list_checks() -> void:
 			if not listed.has(found.get_string()):
 				missing.append("%s (%s)" % [found.get_string(), source.get_file()])
 	_check("every shader a weapon or the frost draws is listed", missing.is_empty(), ", ".join(missing))
+	_check("Mission 6 breach core shader is listed", listed.has("res://shaders/ruins_core.gdshader"))
 	var mats: Array[Material] = Warmup.materials()
 	var look = load("res://scripts/weapons/dev_null_look.gd")
 	_check("the warm-up draws /dev/null's own glass and core, the very materials every throw wears", mats.has(look.glass_material()) and mats.has(look.nothing_material()))

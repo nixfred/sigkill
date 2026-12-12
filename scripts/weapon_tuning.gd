@@ -63,6 +63,8 @@ extends Resource
 @export var beam_lifetime: float = 0.12
 ## Beams shorter than this are skipped, in metres.
 @export var beam_min_length: float = 0.1
+## Beam shader style override: -1.0 auto-detects from weapon traits; 0.0 pulse cannon, 1.0 rail shock rings, 2.0 pellet dart.
+@export_range(-1.0, 2.0, 0.5) var beam_style: float = -1.0
 
 @export_group("Muzzle flash")
 ## Size of the flash at the barrel, in metres.

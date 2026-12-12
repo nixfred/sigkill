@@ -10,7 +10,7 @@ render_mode cull_back, depth_draw_opaque;
 uniform vec4 core_color : source_color = vec4(1.0, 0.071, 0.188, 1.0);
 uniform vec4 hot_color : source_color = vec4(1.0, 0.62, 0.20, 1.0);
 uniform vec4 crust_color : source_color = vec4(0.018, 0.007, 0.009, 1.0);
-uniform float heat : hint_range(0.0, 2.0) = 1.0;
+uniform float heat : hint_range(0.0, 4.0) = 1.0;
 uniform vec2 core_center = vec2(0.0, 0.0);
 uniform float core_radius = 28.0;
 

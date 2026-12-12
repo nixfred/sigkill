@@ -4,6 +4,17 @@ Every entry names each contributor with their GitHub login and a linkable X prof
 A handle is never guessed; where none can be verified the entry says so. Drafts of the posts that announce changes are in
 X-POSTS.html. Contributors from before this log began, and what each made, are in CREDITS.md.
 
+2026-12-12  Visual/SFX polish pass, Grok Build review fixes, and fresh Linux export (cc2d163 + follow-up)
+  What: landed the 189-file visual, shader, and 4-layer procedural SFX polish pass (new weapon_beam, weapon_impact,
+        weapon_muzzle, and Mission 6 ruins_core shaders; audio pooling; gamepad intro skip; settings backup fallback),
+        fixed 6 verified bugs caught by the headless gate and Grok Build review (black_ice chill signature, rail body-shot
+        headzone clamp, opener _screen_port SIGSEGV, mission2 end_here stage.stopped freed-instance error, derezz_fx
+        _sim_age reuse reset, and player apply_beam_quality wiring), added configurable WeaponTuning.beam_style, wired
+        RuinsWorld quality scaling for ruins_core heat, pinned all 4 new shaders into ShaderWarmup and shader_warmup_test,
+        and exported a fresh headless-verified Linux x86_64 release tarball.
+  Who:  nixfred, https://github.com/nixfred, X https://x.com/nixfred
+        X checked 2026-12-12: project owner account.
+
 2026-11-14  Merge #1: combat shaders compile as the arena loads (2231d13)
   What: the arena compiles every shader a weapon, an ability or a hit draws only once it is used, as it loads, so the first
         chmod 000 hit and the first /dev/null throw no longer freeze the game for about 1.8 s on a cold start. A cold first
