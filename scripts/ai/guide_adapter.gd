@@ -102,13 +102,17 @@ func ask(request: RefCounted) -> Dictionary:
 		return result(false, "", "bad_request")
 	if not is_available():
 		return result(false, "", "unavailable")
-	_ever_asked = true
-	_last_ask_at = now
+	var prev_ever := _ever_asked
+	var prev_last := _last_ask_at
 	_started_at = Time.get_ticks_msec()
 	_busy = true
 	var problem := _begin(request)
 	if problem != "":
+		_ever_asked = prev_ever
+		_last_ask_at = prev_last
 		return _end(result(false, "", problem))
+	_ever_asked = true
+	_last_ask_at = now
 	return {}
 
 

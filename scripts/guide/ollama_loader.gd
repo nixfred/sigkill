@@ -43,7 +43,8 @@ const PROBE_TIMEOUT_MS := 3000
 const OFFER_CHECK_MS := 15000
 const NAME_MAX := 128
 const NAME_CHARS := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-+@"
-const EMBED_FAMILIES := ["bert", "nomic-bert"]
+const EMBED_NAME_TOKENS := ["embed", "bge-", "all-minilm", "paraphrase-multilingual", "rerank"]
+const EMBED_FAMILIES := ["bert", "nomic-bert", "nomic-bert-moe", "qwen3-embed", "jina-bert-v2"]
 const BYTES_PER_MIB := 1048576
 const BYTES_PER_GB := 1000000000.0
 const POLL_USEC := 2000
@@ -132,7 +133,7 @@ func job_offer(free_mib: int) -> void:
 	var ps := _fetch(PS_PATH)
 	if not ps[0] or not listing_ok(ps[1]):
 		return
-	if not loaded_names(ps[1]).is_empty():
+	if not loaded_chat_names(ps[1]).is_empty():
 		outcome = Outcome.LOADED_NOW
 		return
 	var tags := _fetch(TAGS_PATH)
@@ -196,6 +197,11 @@ func job_load(name: String) -> void:
 	if sent[2] == "cancelled" or sent[2] == "timeout":
 		_watch(name)  # sent: it may still load
 		outcome = Outcome.CANCELLED if sent[2] == "cancelled" else Outcome.TIMEOUT
+		return
+	if not sent[0]:
+		# Explicit HTTP 4xx/5xx error or failed/unparseable response: SIGKILL did not load
+		# this model, so never watch or unload a copy the player loads externally later.
+		outcome = Outcome.ERROR
 		return
 	var after := _fetch(PS_PATH)  # a cancel here leaves it watched, and the exit still finds it
 	if after[0] and listing_ok(after[1]) and loaded_names(after[1]).has(name):
@@ -325,18 +331,25 @@ static func candidates(listing: Variant, max_bytes: int, free_mib: int, margin_m
 
 
 static func is_embedding(entry: Variant, name: String) -> bool:
-	if name.to_lower().contains("embed"):
-		return true
+	var low := name.to_lower()
+	for token in EMBED_NAME_TOKENS:
+		if low.contains(token):
+			return true
 	var details = Json.field(entry, "details")
 	var family = Json.field(details, "family")
-	if family is String and EMBED_FAMILIES.has(family):
+	if family is String and _is_embed_family(family):
 		return true
 	var families = Json.field(details, "families")
 	if families is Array:
 		for item in families:
-			if item is String and EMBED_FAMILIES.has(item):
+			if item is String and _is_embed_family(item):
 				return true
 	return false
+
+
+static func _is_embed_family(family: String) -> bool:
+	var low := family.to_lower()
+	return EMBED_FAMILIES.has(low) or low.contains("bert") or low.contains("embed")
 
 
 ## From a readable /api/show answer: false when it lists capabilities and "completion" is
@@ -359,7 +372,7 @@ static func listing_ok(ps: Variant) -> bool:
 	return Json.field(ps, "models") is Array
 
 
-## The names /api/ps lists as loaded.
+## The names /api/ps lists as loaded (all models, for exact ownership and unload checks).
 static func loaded_names(ps: Variant) -> PackedStringArray:
 	var out := PackedStringArray()
 	var entries = Json.field(ps, "models")
@@ -369,6 +382,23 @@ static func loaded_names(ps: Variant) -> PackedStringArray:
 				var name = Json.field(entry, key)
 				if name is String and valid_name(name) and not out.has(name):
 					out.append(name)
+	return out
+
+
+## Chat-capable models /api/ps lists as loaded, skipping embedding/reranker models.
+static func loaded_chat_names(ps: Variant) -> PackedStringArray:
+	var out := PackedStringArray()
+	var entries = Json.field(ps, "models")
+	if entries is Array:
+		for entry in entries:
+			for key in ["name", "model"]:
+				var name = Json.field(entry, key)
+				if name is String and valid_name(name):
+					if is_embedding(entry, name):
+						break
+					if not out.has(name):
+						out.append(name)
+					break
 	return out
 
 
@@ -406,7 +436,7 @@ func _send(method: String, path: String, body: PackedByteArray, deadline: int, c
 		if state == Http.State.DONE:
 			break
 		if state == Http.State.FAILED:
-			return [false, null, "timeout" if Time.get_ticks_msec() > deadline else "failed", sent]
+			return [false, null, "timeout" if http.error_kind == "timeout" or Time.get_ticks_msec() > deadline else "failed", sent]
 		if cancellable and _cancelled():
 			http.close()
 			return [false, null, "cancelled", sent]

@@ -199,6 +199,17 @@ func begin() -> bool:
 		return false
 	running = true
 	queued = true
+	forks = 0
+	exits = 0
+	kills = 0
+	reaps = 0
+	remakes = 0
+	tables = 0
+	most_enemies = 0
+	events.clear()
+	_exiting.clear()
+	_nest_at.clear()
+	_flocks.clear()
 	_park_arena_daemons()
 	if ice != null and is_instance_valid(ice) and "stand_down" in ice:
 		ice.stand_down = true
@@ -227,14 +238,20 @@ func end() -> void:
 		return
 	running = false
 	queued = false
+	for k in _flocks:
+		(_flocks[k] as SwarmFlock)._end_attack(director)
+	_flocks.clear()
+	_nest_at.clear()
+	_exiting.clear()
 	for key in _enemies.keys():
 		var body = _enemies[key]["body"]
 		if is_instance_valid(body) and not body.is_queued_for_deletion():
+			if director != null and is_instance_valid(director) and body.brain != null:
+				director.release_slot(body.brain)
 			body.queue_free()
 	_enemies.clear()
 	_queue.clear()
 	_cooldown.clear()
-	_flocks.clear()
 	_drop_table()
 	for entry in _parked:
 		var dummy: Node3D = entry[0]
@@ -371,6 +388,7 @@ func _fork(key: String, spec: Dictionary) -> Node3D:
 		"boss":
 			dummy.art = CoreArt
 			dummy.max_health = BOSS_HEALTH
+			dummy.hit_cap = 140.0
 		"nest":
 			dummy.art = NestArt
 			dummy.max_health = NEST_HEALTH
@@ -519,6 +537,8 @@ func _exit(key: String, why: String) -> void:
 	_cooldown.erase(key)
 	_forget_from_flocks(body)
 	if is_instance_valid(body) and not body.is_queued_for_deletion():
+		if director != null and is_instance_valid(director) and body.brain != null:
+			director.release_slot(body.brain)
 		_exiting[body.get_instance_id()] = why
 		if not body.reap():
 			_exiting.erase(body.get_instance_id())
@@ -527,8 +547,11 @@ func _exit(key: String, why: String) -> void:
 		exits += 1
 		var spec: Dictionary = e["spec"]
 		_note("exit", "- exit %d %s" % [spec["pid"], spec["comm"]])
-	if e["role"] == "nest" and _flocks.has(key):
-		(_flocks[key] as SwarmFlock).nest = null
+	if e["role"] == "nest":
+		_nest_at.erase(key)
+		if _flocks.has(key):
+			(_flocks[key] as SwarmFlock).nest = null
+	_prune_flocks()
 
 
 func _on_downed(body: Node3D) -> void:
@@ -537,25 +560,49 @@ func _on_downed(body: Node3D) -> void:
 	_forget_from_flocks(body)
 	if _exiting.has(iid):
 		_exiting.erase(iid)
+		_prune_flocks()
 		return
 	if not _enemies.has(key) or _enemies[key]["body"] != body:
+		_prune_flocks()
 		return
 	var spec: Dictionary = _enemies[key]["spec"]
 	_enemies.erase(key)
 	_cooldown[key] = _clock + RESPAWN_S
-	if body.get("credited") == false:
+	var was_reaped: bool = body.get("credited") == false
+	if was_reaped:
 		reaps += 1
 		_note("reaped", "~ reaped %d %s  (simulated)" % [spec["pid"], spec["comm"]])
 	else:
 		kills += 1
 		_note("kill", "x kill -9 %d %s  (simulated)" % [spec["pid"], spec["comm"]])
 	if spec["role"] == "nest" and _flocks.has(key):
-		(_flocks[key] as SwarmFlock).nest = null
+		var flock: SwarmFlock = _flocks[key]
+		flock.nest = null
+		if not was_reaped:
+			flock.on_nest_down(director)
+	_prune_flocks()
 
 
 func _on_gone(body: Node3D) -> void:
 	_exiting.erase(body.get_instance_id())
 	_forget_from_flocks(body)
+	_prune_flocks()
+
+
+func _prune_flocks() -> void:
+	for k in _flocks.keys():
+		var f: SwarmFlock = _flocks[k]
+		var nest_live := f.nest != null and is_instance_valid(f.nest) and not f.nest.is_queued_for_deletion()
+		var has_drones := false
+		for dr in f.drones:
+			if is_instance_valid(dr) and not dr.is_queued_for_deletion():
+				has_drones = true
+				break
+		if not nest_live and not has_drones:
+			f._end_attack(director)
+			_flocks.erase(k)
+			if not _enemies.has(k) and not _cooldown.has(k):
+				_nest_at.erase(k)
 
 
 func _forget_from_flocks(body) -> void:
@@ -725,10 +772,17 @@ func _park_arena_daemons() -> void:
 
 
 func _clear_enemies() -> void:
+	for k in _flocks:
+		(_flocks[k] as SwarmFlock)._end_attack(director)
 	for key in _enemies.keys():
 		_exit(key, "remake")
+	_flocks.clear()
+	_nest_at.clear()
+	_exiting.clear()
 	_queue.clear()
 	_cooldown.clear()
+	if director != null and is_instance_valid(director):
+		director.forget_brains()
 
 
 ## The floor's spots, found once the level's bodies are in the physics world: a grid over the floor, each clear of the

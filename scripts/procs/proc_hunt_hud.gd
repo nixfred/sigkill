@@ -7,7 +7,7 @@ extends CanvasLayer
 ## Esc menu covers it. Draws only what the hunt says; reads nothing.
 
 const Palette = preload("res://scripts/palette.gd")
-const PANEL_AT := Vector2(16, 98)
+const PANEL_AT := Vector2(16, 120)
 const PANEL_W := 372.0
 const ROWS := 6
 ## Below this viewport width the panel is compact: fewer rows and lines, so a small window keeps its view.
@@ -120,6 +120,8 @@ func _draw_view() -> void:
 			"pegged":
 				colour = Palette.CRIMSON
 		v.draw_string(_font, Vector2(x, y), str(e["text"]), HORIZONTAL_ALIGNMENT_LEFT, PANEL_W - 24, 12, Color(colour, alpha))
+	# Compact top-center boss telemetry bar whenever a pegged core boss is live.
+	_draw_boss_bar(v, compact)
 	# The pegged core's banner: across the top, a few seconds.
 	var b := banner()
 	if b != "":
@@ -133,6 +135,43 @@ func _draw_view() -> void:
 		v.draw_rect(Rect2(at.x - 18, at.y - 32, w + 36, 2), Color(Palette.CRIMSON, a))
 		v.draw_rect(Rect2(at.x - 18, at.y + 10, w + 36, 2), Color(Palette.CRIMSON, a))
 		v.draw_string(_font, at, b, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(Palette.HEAT_HI.lerp(Palette.CRIMSON, 0.35), a * flick))
+
+
+func _draw_boss_bar(v: Control, compact: bool) -> void:
+	var boss := hunt.boss()
+	if boss == null or not is_instance_valid(boss) or not boss.is_alive():
+		return
+	var spec: Dictionary = {}
+	var all := hunt.enemies()
+	for key in all:
+		if all[key]["role"] == "boss":
+			spec = all[key]["spec"]
+			break
+	if spec.is_empty():
+		return
+	var visor := AuditVisor.of(hunt)
+	var visor_open := visor != null and visor.on
+	var bw := 290.0 if compact else 380.0
+	var bh := 42.0
+	var bx := (v.size.x - bw) * 0.5
+	var by := 74.0 if visor_open else 16.0
+	var hp_share := clampf(float(boss.health()) / maxf(float(boss.max_health), 1.0), 0.0, 1.0)
+	var heat := ProcMap.heat_for(float(spec.get("cpu", 90.0)))
+	var bar_col := Palette.CRIMSON.lerp(Palette.HEAT_HI, heat)
+	v.draw_rect(Rect2(bx, by, bw, bh), Color(Palette.VOID, 0.82))
+	v.draw_rect(Rect2(bx, by, bw, 2.0), bar_col)
+	var head := "PEGGED  %s %d" % [str(spec.get("comm", "")).left(15), int(spec.get("pid", 0))]
+	var cpu_txt := "%.0f%% CPU" % float(spec.get("cpu", 0.0))
+	var fs := 12 if compact else 13
+	v.draw_string(_font, Vector2(bx + 10.0, by + 17.0), head, HORIZONTAL_ALIGNMENT_LEFT, bw - 96.0, fs, Palette.FLASH)
+	var cw := _font.get_string_size(cpu_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	v.draw_string(_font, Vector2(bx + bw - cw - 10.0, by + 17.0), cpu_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, bar_col)
+	var track := Rect2(bx + 10.0, by + 25.0, bw - 20.0, 9.0)
+	v.draw_rect(track, Color(Palette.CRIMSON, 0.18))
+	v.draw_rect(Rect2(track.position, Vector2(track.size.x * hp_share, track.size.y)), bar_col)
+	for seg in range(1, 10):
+		var sx := track.position.x + track.size.x * float(seg) / 10.0
+		v.draw_rect(Rect2(sx, track.position.y, 1.0, track.size.y), Color(Palette.VOID, 0.65))
 
 
 ## [enemies up, swarms, bosses].

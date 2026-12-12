@@ -154,7 +154,8 @@ static func dress_palette(name: String, body: ShaderMaterial, light: ShaderMater
 	body.set_shader_parameter("sheen_color", pal["sheen"])
 	var arr := PackedVector4Array()
 	for c in pal["slots"]:
-		arr.append(Vector4(c.r, c.g, c.b, 1.0))
+		var lin: Color = (c as Color).srgb_to_linear()
+		arr.append(Vector4(lin.r, lin.g, lin.b, 1.0))
 	light.set_shader_parameter("cyber_slots", arr)
 	floor.set_shader_parameter("grid_cyber", pal["grid"])
 	floor.set_shader_parameter("crack_cyber", pal["crack"])
@@ -181,7 +182,8 @@ static func dress(body: ShaderMaterial, light: ShaderMaterial, floor: ShaderMate
 		var key: String = {"tron": "tron_slots", "cyberpunk": "cyber_slots", "matrix": "matrix_slots"}[name]
 		var arr := PackedVector4Array()
 		for c in SLOTS[name]:
-			arr.append(Vector4(c.r, c.g, c.b, 1.0))
+			var lin: Color = (c as Color).srgb_to_linear()
+			arr.append(Vector4(lin.r, lin.g, lin.b, 1.0))
 		light.set_shader_parameter(key, arr)
 	floor.set_shader_parameter("grid_tron", Palette.MINT)
 	floor.set_shader_parameter("grid_cyber", RAIN_VIOLET)

@@ -530,9 +530,14 @@ func _match_checks() -> void:
 	var beams := 0
 	for node in host["main"].find_children("CannonBeam*", "", true, false):
 		for mesh in node.find_children("*", "MeshInstance3D", true, false):
-			var mat := (mesh as MeshInstance3D).material_override as StandardMaterial3D
+			var mi := mesh as MeshInstance3D
+			var mat := mi.material_override as StandardMaterial3D
 			if mat != null and _hue_close(mat.albedo_color, Palette.MATRIX_HEAD):
 				beams += 1
+			elif mi.material_override is ShaderMaterial:
+				var bc: Variant = mi.get_instance_shader_parameter(&"beam_color")
+				if bc is Color and _hue_close(bc, Palette.MATRIX_HEAD):
+					beams += 1
 	await _frames(10)
 	_check("acceptance: the host judges the joiner's real shot with its mod: 21 off the host (%.0f to %.0f), and draws its tracer in the joiner's tty1 (%d)" % [before, hs.combat.health_of(1), beams], landed >= 0 and absf(before - hs.combat.health_of(1) - 21.0) < 0.01 and beams >= 1)
 	# A kill counted for the joiner from the host's word alone: the host left at 10, one more shot.

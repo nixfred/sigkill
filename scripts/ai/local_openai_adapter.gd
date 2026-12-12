@@ -34,6 +34,12 @@ const CHAT_PATH := "/v1/chat/completions"
 const MODEL_NAME_MAX := 256
 const MS_PER_SECOND := 1000.0
 const REDACTED := "the local model"
+## Model-name substrings and Ollama families that identify embedding/reranker models.
+const EMBED_NAME_TOKENS := ["embed", "bge-", "all-minilm", "paraphrase-multilingual", "rerank"]
+const EMBED_FAMILIES := ["bert", "nomic-bert", "nomic-bert-moe", "qwen3-embed", "jina-bert-v2"]
+## Chain-of-thought openers never surfaced if a reasoning model emits empty content.
+const THOUGHT_OPENERS := ["okay", "let me", "let's", "hmm", "the user", "the player", "i need to", "i should", "first,", "wait", "thinking"]
+const MIN_BASE_REDACT_LEN := 4
 
 enum Phase { IDLE, LISTING, CHATTING }
 
@@ -118,7 +124,11 @@ func _step() -> Dictionary:
 	if state != Http.State.DONE and state != Http.State.FAILED:
 		return {}
 	if state == Http.State.FAILED:
-		return _done(result(false, "", "timeout" if Time.get_ticks_msec() > _deadline else "unreachable"))
+		if _http.error_kind == "too_large":
+			return _done(result(false, "", "bad_response"))
+		if _http.error_kind == "timeout" or Time.get_ticks_msec() > _deadline:
+			return _done(result(false, "", "timeout"))
+		return _done(result(false, "", "unreachable"))
 	var parsed := _parsed(_http.body())
 	if _phase == Phase.LISTING:
 		var paths := listing_paths(_kind)
@@ -148,16 +158,70 @@ func _step() -> Dictionary:
 		return {}
 	if not parsed[0]:
 		return _done(result(false, "", "bad_response"))
-	var content = Json.field(Json.field(Json.item(Json.field(parsed[1], "choices"), 0), "message"), "content")
+	var choice = Json.item(Json.field(parsed[1], "choices"), 0)
+	var msg = Json.field(choice, "message")
+	var content = Json.field(msg, "content")
+	if content == null and (Json.field(msg, "reasoning_content") is String or Json.field(msg, "reasoning") is String):
+		content = ""
 	if not (content is String):
 		return _done(result(false, "", "bad_response"))
-	var answer := redact(clean_answer((content as String).to_utf8_buffer(), _t.answer_max_chars), _model)
+	var text_src := strip_thinking(content as String)
+	if text_src.is_empty():
+		text_src = _reasoning_fallback(msg, Json.field(choice, "finish_reason"))
+	var cleaned := clean_answer(text_src.to_utf8_buffer(), _t.answer_max_chars)
+	var answer := redact(cleaned, _model).left(maxi(_t.answer_max_chars, 0)).strip_edges()
 	if answer == "":
 		return _done(result(false, "", "empty"))
 	var tokens = Json.field(Json.field(parsed[1], "usage"), "completion_tokens")
 	var seconds := (Time.get_ticks_msec() - _chat_started) / MS_PER_SECOND
 	var rate := float(tokens) / maxf(seconds, 0.001) if tokens is int and tokens > 0 else -1.0
 	return _done(result(true, answer, "", rate))
+
+
+## Strips `<think>...</think>` and `<thought>...</thought>` reasoning blocks (including
+## unclosed blocks truncated at max_tokens and leading stray closing tags).
+static func strip_thinking(text: String) -> String:
+	var out := text
+	for pair in [["<think>", "</think>"], ["<thought>", "</thought>"]]:
+		var open_tag: String = pair[0]
+		var close_tag: String = pair[1]
+		var open_pos := out.findn(open_tag)
+		while open_pos >= 0:
+			var close_pos := out.findn(close_tag, open_pos + open_tag.length())
+			if close_pos < 0:
+				out = out.substr(0, open_pos)
+				break
+			out = out.substr(0, open_pos) + out.substr(close_pos + close_tag.length())
+			open_pos = out.findn(open_tag)
+		var stray := out.findn(close_tag)
+		while stray >= 0:
+			out = out.substr(stray + close_tag.length())
+			stray = out.findn(close_tag)
+	return out.strip_edges()
+
+
+## Safe fallback if a completed response placed a short final answer in reasoning_content/reasoning
+## while leaving content empty. Never leaks truncated (finish_reason == "length") or raw monologue.
+static func _reasoning_fallback(msg: Variant, finish_reason: Variant) -> String:
+	if finish_reason is String and (finish_reason as String) == "length":
+		return ""
+	var raw = Json.field(msg, "reasoning_content")
+	if not (raw is String) or (raw as String).strip_edges().is_empty():
+		raw = Json.field(msg, "reasoning")
+	if not (raw is String):
+		return ""
+	var stripped := strip_thinking(raw as String)
+	if stripped.is_empty():
+		return ""
+	var blocks := stripped.split("\n\n", false)
+	var tail := blocks[blocks.size() - 1].strip_edges() if not blocks.is_empty() else ""
+	if tail.is_empty() or tail.split("\n", false).size() > 3:
+		return ""
+	var low := tail.to_lower()
+	for opener in THOUGHT_OPENERS:
+		if low.begins_with(opener):
+			return ""
+	return tail
 
 
 ## The JSON of a finished response body, quietly, as [ok, value].
@@ -169,13 +233,12 @@ static func _parsed(body: Variant) -> Array:
 
 ## From the listing `path` gave: [true, the first loaded model's name] when it is that kind
 ## of listing ("" if nothing in it is loaded), or [false, ""] when it is not. Ollama's
-## /api/ps gives {"models": [{"model" or "name": ...}]}, loaded models only. LM Studio's
-## /api/v1/models gives {"models": [{"key": ..., "loaded_instances": [{"id": ...}]}]} and
-## its /api/v0/models {"data": [{"id": ..., "state": "loaded" or "not-loaded"}]}; only a
-## loaded instance or a "loaded" state counts, and only for a model whose "type" can chat
-## ("llm" or "vlm"), so a loaded embedding model is never picked. Ollama's /api/ps does not
-## say whether a model can chat; if the first loaded one cannot, the chat request fails
-## and the answer is bad_response, never a load.
+## /api/ps gives {"models": [{"model" or "name": ...}]}, loaded models only; embedding models
+## are skipped by name and family so a loaded chat model beside an embedding model is picked,
+## and an embed-only /api/ps returns [true, ""] (needs_consent). LM Studio's /api/v1/models
+## gives {"models": [{"key": ..., "loaded_instances": [{"id": ...}]}]} and its /api/v0/models
+## {"data": [{"id": ..., "state": "loaded" or "not-loaded"}]}; only a loaded instance or a
+## "loaded" state counts, and only for a model whose "type" can chat ("llm" or "vlm").
 static func loaded_model(listing: Variant, path: String) -> Array:
 	var entries = Json.field(listing, "data" if path == LMSTUDIO_V0_PATH else "models")
 	if not (entries is Array):
@@ -194,20 +257,56 @@ static func loaded_model(listing: Variant, path: String) -> Array:
 				names = [Json.field(entry, "id")]
 		for name in names:
 			if name is String and not (name as String).is_empty() and (name as String).length() <= MODEL_NAME_MAX:
+				if path == OLLAMA_PS_PATH and _is_ollama_embedding(entry, name):
+					break
 				return [true, name]
 	return [true, ""]
 
 
-## `answer` with every mention of the loaded model's name, in any letter case, replaced by
-## "the local model", so the name never reaches the screen.
+static func _is_ollama_embedding(entry: Variant, name: String) -> bool:
+	var low := name.to_lower()
+	for token in EMBED_NAME_TOKENS:
+		if low.contains(token):
+			return true
+	var details = Json.field(entry, "details")
+	var family = Json.field(details, "family")
+	if family is String and _is_embed_family(family):
+		return true
+	var families = Json.field(details, "families")
+	if families is Array:
+		for item in families:
+			if item is String and _is_embed_family(item):
+				return true
+	return false
+
+
+static func _is_embed_family(family: String) -> bool:
+	var low := family.to_lower()
+	return EMBED_FAMILIES.has(low) or low.contains("bert") or low.contains("embed")
+
+
+## `answer` with every mention of the loaded model's name (full tag, untagged base, and repo leaf
+## when >= 4 chars), in any letter case, replaced by "the local model", so the name never reaches
+## the screen.
 static func redact(answer: String, model: String) -> String:
 	if model.is_empty():
 		return answer
+	var targets := PackedStringArray([model])
+	var colon := model.find(":")
+	var untagged := model.substr(0, colon) if colon >= 0 else model
+	if untagged.length() >= MIN_BASE_REDACT_LEN and not targets.has(untagged):
+		targets.append(untagged)
+	var slash := untagged.rfind("/")
+	if slash >= 0:
+		var leaf := untagged.substr(slash + 1)
+		if leaf.length() >= MIN_BASE_REDACT_LEN and not targets.has(leaf):
+			targets.append(leaf)
 	var out := answer
-	var at := out.findn(model)
-	while at >= 0:
-		out = out.substr(0, at) + REDACTED + out.substr(at + model.length())
-		at = out.findn(model, at + REDACTED.length())
+	for target in targets:
+		var at := out.findn(target)
+		while at >= 0:
+			out = out.substr(0, at) + REDACTED + out.substr(at + target.length())
+			at = out.findn(target, at + REDACTED.length())
 	return out
 
 

@@ -216,9 +216,14 @@ func _to_stream(left: PackedFloat32Array, right: PackedFloat32Array, looped: boo
 	var gain := loudness / maxf(sqrt(sum / maxf(count, 1)), 0.000001)
 	var data := PackedByteArray()
 	data.resize(left.size() * 4)
+	var tail_n := mini(int(0.016 * RATE), left.size()) if not looped else 0
+	var tail_from := left.size() - tail_n
 	for i in left.size():
-		data.encode_s16(i * 4, int(_soft(left[i] * gain) * 32767.0))
-		data.encode_s16(i * 4 + 2, int(_soft(right[i] * gain) * 32767.0))
+		var edge := 1.0
+		if tail_n > 0 and i >= tail_from:
+			edge = 1.0 - smoothstep(0.0, float(tail_n), float(i - tail_from))
+		data.encode_s16(i * 4, int(_soft(left[i] * gain * edge) * 32767.0))
+		data.encode_s16(i * 4 + 2, int(_soft(right[i] * gain * edge) * 32767.0))
 	var out := AudioStreamWAV.new()
 	out.format = AudioStreamWAV.FORMAT_16_BITS
 	out.mix_rate = RATE
@@ -342,7 +347,7 @@ func _stinger() -> void:
 	_riff(slam, SLAM_RIFF, 1.0)
 	_drums(slam, 2, 1.0)
 	var end := slam + 2.0 * BAR_S
-	var ring := (STINGER_S - end - 0.2) / STEP_S
+	var ring := (STINGER_S - end - 0.55) / STEP_S
 	_guitar(end, ring, 40, true, 1.0)
 	_kick(end, 1.0, false)
 	_crash(end, 0.8)
@@ -388,10 +393,19 @@ func _mix(tone: Array, at: float, gain: float) -> void:
 			_l[k] += tl[j] * gain
 			_r[k] += tr[j] * gain
 		return
+	if from >= n:
+		return
+	var start_j := maxi(-from, 0)
 	var count := mini(tl.size(), n - from)
-	for j in count:
-		_l[from + j] += tl[j] * gain
-		_r[from + j] += tr[j] * gain
+	var truncated := from + tl.size() > n
+	var fade_n := mini(int(0.06 * RATE), count - start_j) if truncated else 0
+	var fade_from := count - fade_n
+	for j in range(start_j, count):
+		var env := 1.0
+		if fade_n > 0 and j >= fade_from:
+			env = 1.0 - smoothstep(0.0, float(fade_n), float(j - fade_from))
+		_l[from + j] += tl[j] * gain * env
+		_r[from + j] += tr[j] * gain * env
 
 
 ## A tone of `seconds`, empty, its two channels (one sample at least).
@@ -418,8 +432,15 @@ func _cached(key: String, make: Callable) -> Array:
 ## chugging) or open (ringing, brighter), `steps` sixteenths long. Doubled: the left and right takes detuned and a few
 ## milliseconds apart.
 func _guitar(at: float, steps: float, root: int, open: bool, level: float) -> void:
-	var key := "g%d%s%d" % [root, "o" if open else "m", roundi(steps * 10.0)]
-	_mix(_cached(key, _make_guitar.bind(steps * STEP_S, root, open)), at, level)
+	var play_s := steps * STEP_S
+	if not _loop:
+		var avail_s := float(_l.size()) / RATE - at
+		if avail_s <= 0.02:
+			return
+		var tail := 0.5 if open else 0.06
+		play_s = minf(play_s, maxf(avail_s - tail - 0.02, 0.05))
+	var key := "g%d%s%d" % [root, "o" if open else "m", roundi(play_s / STEP_S * 10.0)]
+	_mix(_cached(key, _make_guitar.bind(play_s, root, open)), at, level)
 
 
 func _make_guitar(seconds: float, root: int, open: bool) -> Array:
@@ -489,14 +510,26 @@ func _make_bass(note: int) -> Array:
 ## swelling in and out over its note; the sub under it at `sub` for the bar's own length. The saws are made once a
 ## chord; the filter, the swell and the levels each time.
 func _pad(at: float, chord: int, level: float, bright: float, sub: float, seconds: float = PAD_S) -> void:
-	if level <= 0.001 and sub <= 0.001:
+	if _cancel or (level <= 0.001 and sub <= 0.001):
 		return
-	var raw := _cached("pad%d" % chord, _make_pad.bind(chord))
+	var need_s := maxf(seconds, PAD_S)
+	var pad_key := "pad%d" % chord if seconds <= PAD_S else "pad%d_%d" % [chord, roundi(need_s * 100.0)]
+	var raw := _cached(pad_key, _make_pad.bind(chord, need_s))
 	var rl: PackedFloat32Array = raw[0]
 	var rr: PackedFloat32Array = raw[1]
 	var from := int(at * RATE)
-	var count := mini(mini(int(seconds * RATE), rl.size()), _l.size() - from)
+	var avail := _l.size() - from
+	if avail <= 0:
+		return
+	var count := mini(mini(int(seconds * RATE), rl.size()), avail)
+	if count <= 0:
+		return
+	var eff_s := float(count) / RATE
+	var fade := minf(0.35, eff_s * 0.45)
 	var bar := int(BAR_S * RATE)
+	var sub_n := mini(bar, count)
+	var sub_s := float(sub_n) / RATE
+	var fade_sub := from + sub_n >= _l.size() or sub_n < bar
 	var cut := clampf(0.02 + 0.12 * bright, 0.01, 0.3)
 	var gain := level * 0.16
 	var lp_l := 0.0
@@ -505,15 +538,18 @@ func _pad(at: float, chord: int, level: float, bright: float, sub: float, second
 		var t := float(j) / RATE
 		lp_l += (rl[j] - lp_l) * cut
 		lp_r += (rr[j] - lp_r) * cut
-		var env := smoothstep(0.0, 0.35, t) * (1.0 - smoothstep(seconds - 0.35, seconds, t)) * gain
-		var low := sin(TAU * SUB_HZ * t) * sub if j < bar else 0.0
+		var env := smoothstep(0.0, fade, t) * (1.0 - smoothstep(eff_s - fade, eff_s, t)) * gain
+		var low := 0.0
+		if sub > 0.001 and j < sub_n:
+			var sub_env := (1.0 - smoothstep(sub_s - 0.015, sub_s, t)) if fade_sub else 1.0
+			low = sin(TAU * SUB_HZ * t) * sub * sub_env
 		_l[from + j] += lp_l * env + low
 		_r[from + j] += lp_r * env + low
 
 
-func _make_pad(chord: int) -> Array:
+func _make_pad(chord: int, dur_s: float = PAD_S) -> Array:
 	var notes: Array = CHORDS[chord] if chord < CHORDS.size() else CLUSTER
-	var tone := _tone(PAD_S)
+	var tone := _tone(dur_s)
 	var steps := PackedFloat32Array()
 	var phases := PackedFloat32Array()
 	for note in notes:
@@ -522,7 +558,11 @@ func _make_pad(chord: int) -> Array:
 			phases.append(_rng.randf())
 	var tl: PackedFloat32Array = tone[0]
 	var tr: PackedFloat32Array = tone[1]
+	var mean_l := 0.0
+	var mean_r := 0.0
 	for j in tl.size():
+		if _cancel and j % 4096 == 0:
+			return tone
 		var l := 0.0
 		var r := 0.0
 		for k in steps.size():
@@ -533,6 +573,13 @@ func _make_pad(chord: int) -> Array:
 				r += p
 		tl[j] = l
 		tr[j] = r
+		mean_l += l
+		mean_r += r
+	mean_l /= float(tl.size())
+	mean_r /= float(tr.size())
+	for j in tl.size():
+		tl[j] -= mean_l
+		tr[j] -= mean_r
 	return tone
 
 
@@ -548,13 +595,28 @@ func _make_arp(note: int, glitch: bool) -> Array:
 	var f := _hz(note) / RATE
 	var ph := 0.0
 	var bits := 4.0 if glitch else 7.0
-	for j in tone[0].size():
+	var duty := 0.28
+	var neg := -duty / (1.0 - duty)
+	var mean := 0.0
+	var tl: PackedFloat32Array = tone[0]
+	var tr: PackedFloat32Array = tone[1]
+	var n := tl.size()
+	for j in n:
 		var t := float(j) / RATE
 		ph = fposmod(ph + f, 1.0)
-		var s := roundf((1.0 if ph < 0.28 else -0.6) * exp(-t * 14.0) * bits) / bits
-		var v := s * (1.0 - smoothstep(seconds - 0.01, seconds, t))
-		tone[0][j] = v
-		tone[1][j] = v * 0.35
+		var pulse := 1.0 if ph < duty else neg
+		var s := roundf(pulse * exp(-t * 14.0) * bits) / bits
+		var env := minf(t / 0.003, 1.0) * (1.0 - smoothstep(seconds - 0.01, seconds, t))
+		var v := s * env
+		tl[j] = v
+		mean += v
+	mean /= float(n)
+	for j in n:
+		var t := float(j) / RATE
+		var env := minf(t / 0.003, 1.0) * (1.0 - smoothstep(seconds - 0.01, seconds, t))
+		var v := tl[j] - mean * env
+		tl[j] = v
+		tr[j] = v * 0.35
 	return tone
 
 
@@ -609,7 +671,7 @@ func _make_kick(soft: bool) -> Array:
 		ph += TAU * (48.0 + (70.0 if soft else 120.0) * exp(-t * (18.0 if soft else 32.0))) / RATE
 		var v := sin(ph) * exp(-t * (9.0 if soft else 14.0)) * minf((tone[0].size() - j) / 200.0, 1.0)
 		if not soft:
-			v += _rng.randf_range(-1.0, 1.0) * exp(-t * 400.0) * 0.6
+			v += _rng.randf_range(-1.0, 1.0) * minf(t / 0.001, 1.0) * exp(-t * 400.0) * 0.6
 		tone[0][j] = v
 		tone[1][j] = v
 	return tone
@@ -622,17 +684,20 @@ func _snare(at: float, level: float) -> void:
 
 func _make_snare() -> Array:
 	var tone := _tone(0.36)
+	var tl: PackedFloat32Array = tone[0]
+	var tr: PackedFloat32Array = tone[1]
 	for tap in [[0.0, 1.0, 1.0, 1.0], [0.023, 0.28, 0.7, 1.0], [0.041, 0.2, 1.0, 0.7], [0.067, 0.14, 0.7, 1.0]]:
 		var from := int(tap[0] * RATE)
 		var last := 0.0
-		for j in int(0.28 * RATE):
+		for j in mini(int(0.28 * RATE), tl.size() - from):
 			var t := float(j) / RATE
 			var n := _rng.randf_range(-1.0, 1.0)
 			var bright := n - last
 			last = n
-			var v: float = ((sin(TAU * 185.0 * t) + 0.6 * sin(TAU * 330.0 * t)) * exp(-t * 26.0) * 0.5 + bright * exp(-t * 16.0) * 0.7) * tap[1]
-			tone[0][from + j] += v * tap[2]
-			tone[1][from + j] += v * tap[3]
+			var tap_env := minf(t / 0.001, 1.0) * (1.0 - smoothstep(0.265, 0.28, t))
+			var v: float = ((sin(TAU * 185.0 * t) + 0.6 * sin(TAU * 330.0 * t)) * exp(-t * 26.0) * 0.5 + bright * exp(-t * 16.0) * 0.7) * tap[1] * tap_env
+			tl[from + j] += v * tap[2]
+			tr[from + j] += v * tap[3]
 	return tone
 
 
@@ -685,7 +750,7 @@ func _riser(at: float, seconds: float, level: float) -> void:
 		var u := t / seconds
 		lp += (_rng.randf_range(-1.0, 1.0) - lp) * (0.03 + 0.6 * u * u)
 		ph = fposmod(ph + (110.0 + 880.0 * u * u) / RATE, 1.0)
-		var v := (lp * 1.4 + (ph * 2.0 - 1.0) * 0.25) * u * u
+		var v := (lp * 1.4 + (ph * 2.0 - 1.0) * 0.25) * u * u * (1.0 - smoothstep(seconds - 0.006, seconds, t))
 		tone[0][j] = v
 		tone[1][j] = v
 	_mix(tone, at, level)
@@ -698,7 +763,7 @@ func _swell(at: float, seconds: float, level: float) -> void:
 	for j in tone[0].size():
 		var t := float(j) / RATE
 		var n := _rng.randf_range(-1.0, 1.0)
-		var v := (n - last) * pow(t / seconds, 3.0)
+		var v := (n - last) * pow(t / seconds, 3.0) * (1.0 - smoothstep(seconds - 0.006, seconds, t))
 		last = n
 		tone[0][j] = v
 		tone[1][j] = v
@@ -716,7 +781,8 @@ func _impact(at: float) -> void:
 		var n := _rng.randf_range(-1.0, 1.0)
 		zap = fposmod(zap + (4200.0 * pow(0.05, minf(t / 0.28, 1.0))) / RATE, 1.0)
 		boom += TAU * (34.0 + 60.0 * exp(-t * 9.0)) / RATE
-		var v := (n - last) * exp(-t * 30.0) * 1.2 + (zap * 2.0 - 1.0) * exp(-t * 8.0) * 0.5 + sin(boom) * exp(-t * 2.4) * 1.1
+		var env := minf(t / 0.0015, 1.0) * (1.0 - smoothstep(1.56, 1.6, t))
+		var v := ((n - last) * exp(-t * 30.0) * 1.2 + (zap * 2.0 - 1.0) * exp(-t * 8.0) * 0.5 + sin(boom) * exp(-t * 2.4) * 1.1) * env
 		last = n
 		tone[0][j] = v
 		tone[1][j] = v
@@ -748,7 +814,8 @@ func _stamp(at: float) -> void:
 	for j in tone[0].size():
 		var t := float(j) / RATE
 		var s := (1.0 if fposmod(880.0 * t, 1.0) < 0.5 else -1.0) * 0.4 + (1.0 if fposmod(1318.5 * t, 1.0) < 0.5 else -1.0) * 0.3
-		var v := s * exp(-t * 22.0) * 0.5 + _rng.randf_range(-1.0, 1.0) * exp(-t * 300.0) * 0.6
+		var env := minf(t / 0.0015, 1.0) * (1.0 - smoothstep(0.235, 0.25, t))
+		var v := (s * exp(-t * 22.0) * 0.5 + _rng.randf_range(-1.0, 1.0) * exp(-t * 300.0) * 0.6) * env
 		tone[0][j] = v
 		tone[1][j] = v
 	_mix(tone, at, 1.0)
@@ -781,15 +848,22 @@ func _sub_drop(at: float, seconds: float) -> void:
 
 ## The whisper, "one of 6666" spoken as breath ("one of six six six six"): noise through two moving formant
 ## resonances for the vowels, bright hiss for the s, a burst for the k, each word a shade apart in the stereo.
+## Compressed to finish cleanly before BLACK_BEATS (4.40 s) so dead silence holds into the reverse swell.
 func _whisper(at: float) -> void:
 	# [seconds, F1, F2, loudness, hiss]: w-uh-n, uh-v, then s-i-k-s four times.
-	var sounds: Array = [[0.09, 300.0, 650.0, 0.5, 0.0], [0.2, 640.0, 1190.0, 1.0, 0.0], [0.08, 260.0, 1600.0, 0.4, 0.0], [0.07, 0.0, 0.0, 0.0, 0.0], [0.13, 600.0, 1150.0, 0.9, 0.0], [0.07, 300.0, 1100.0, 0.3, 0.15], [0.1, 0.0, 0.0, 0.0, 0.0]]
+	const SCALE := 0.66
+	var raw_sounds: Array = [[0.09, 300.0, 650.0, 0.5, 0.0], [0.2, 640.0, 1190.0, 1.0, 0.0], [0.08, 260.0, 1600.0, 0.4, 0.0], [0.07, 0.0, 0.0, 0.0, 0.0], [0.13, 600.0, 1150.0, 0.9, 0.0], [0.07, 300.0, 1100.0, 0.3, 0.15], [0.1, 0.0, 0.0, 0.0, 0.0]]
 	for word in 4:
-		sounds.append_array([[0.12, 0.0, 0.0, 0.0, 1.0], [0.11, 400.0, 1990.0, 0.9, 0.0], [0.035, 0.0, 0.0, 0.0, 0.0], [0.03, 0.0, 0.0, 0.0, 0.55], [0.1, 0.0, 0.0, 0.0, 0.85], [0.12 if word < 3 else 0.05, 0.0, 0.0, 0.0, 0.0]])
+		raw_sounds.append_array([[0.12, 0.0, 0.0, 0.0, 1.0], [0.11, 400.0, 1990.0, 0.9, 0.0], [0.035, 0.0, 0.0, 0.0, 0.0], [0.03, 0.0, 0.0, 0.0, 0.55], [0.1, 0.0, 0.0, 0.0, 0.85], [0.12 if word < 3 else 0.05, 0.0, 0.0, 0.0, 0.0]])
+	var sounds: Array = []
 	var total := 0.0
-	for s in sounds:
-		total += s[0]
-	var tone := _tone(total + 0.1)
+	for s in raw_sounds:
+		var dur: float = float(s[0]) * SCALE
+		sounds.append([dur, s[1], s[2], s[3], s[4]])
+		total += dur
+	var tail := 0.08
+	var dur_all := total + tail
+	var tone := _tone(dur_all)
 	var y1 := 0.0
 	var y2 := 0.0
 	var z1 := 0.0
@@ -810,12 +884,13 @@ func _whisper(at: float) -> void:
 		while k < sounds.size() - 1 and t >= into + sounds[k][0]:
 			into += sounds[k][0]
 			k += 1
+		var past_end := t >= total
 		var s: Array = sounds[k]
-		if s[1] > 0.0:
-			f1 = lerpf(f1, s[1], 0.004)
-			f2 = lerpf(f2, s[2], 0.004)
-		amp = lerpf(amp, s[3], 0.006)
-		hiss = lerpf(hiss, s[4], 0.02)
+		if not past_end and s[1] > 0.0:
+			f1 = lerpf(f1, s[1], 0.006)
+			f2 = lerpf(f2, s[2], 0.006)
+		amp = lerpf(amp, 0.0 if past_end else float(s[3]), 0.01)
+		hiss = lerpf(hiss, 0.0 if past_end else float(s[4]), 0.03)
 		if j % 32 == 0:
 			var r1 := exp(-PI * 90.0 / RATE)
 			var r2 := exp(-PI * 140.0 / RATE)
@@ -824,16 +899,18 @@ func _whisper(at: float) -> void:
 			c2 = 2.0 * r2 * cos(TAU * f2 / RATE)
 			c3 = r2 * r2
 		var n := _rng.randf_range(-1.0, 1.0)
-		# Two resonators on the breath.
-		var a := n * 0.12 + c0 * y1 - c1 * y2
+		# Two resonators on the breath, gain-staged so they never overdrive _soft().
+		var a := n * 0.03 + c0 * y1 - c1 * y2
 		y2 = y1
 		y1 = a
-		var b := n * 0.1 + c2 * z1 - c3 * z2
+		var b := n * 0.025 + c2 * z1 - c3 * z2
 		z2 = z1
 		z1 = b
 		var high := n - last
 		last = n
-		var v := (a * 0.6 + b * 0.5) * amp * 0.5 + high * hiss * 0.18
+		var raw_v := (a * 0.6 + b * 0.5) * amp * 0.5 + high * hiss * 0.16
+		var env := smoothstep(0.0, 0.015, t) * (1.0 - smoothstep(total - 0.02, dur_all, t))
+		var v := 0.72 * tanh(raw_v * env / 0.72)
 		var side := float(clampi(k / 6, 0, 4) % 2)
 		tone[0][j] = v * (0.85 + 0.1 * side)
 		tone[1][j] = v * (0.95 - 0.1 * side)

@@ -88,3 +88,19 @@ func _build() -> void:
 ## The gyro rings' turns so far, for the checks: the first ring's angle about its axis.
 func gyro_angle() -> float:
 	return (_pieces[_gyros[0] - PARTS]["node"] as Node3D).rotation.z
+
+
+## The photon ring's glow now: dark with no charge left.
+func photon_glow() -> float:
+	return piece_energy(_photon) if _photon >= PARTS else 0.0
+
+
+func _refresh() -> void:
+	super()
+	if _photon < PARTS:
+		return
+	# No charge left: the containment ring goes dark.
+	if charge() <= 0.0:
+		var mat := _pieces[_photon - PARTS]["material"] as StandardMaterial3D
+		if mat != null:
+			mat.emission_energy_multiplier = 0.0

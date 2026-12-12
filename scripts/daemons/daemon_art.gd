@@ -395,8 +395,14 @@ func shatter(into: Node, shot: Vector3 = Vector3.ZERO) -> Node3D:
 		if look == Look.TRAIL or not shown(id) or (id >= _spray_first and id < _spray_first + SPRAY):
 			continue
 		parts.append({"shape": _set_shape[_part_set[id]], "look": look, "xf": global_transform * _xf[id], "custom": _custom[id], "group": _group_of(id)})
+	_extra_shatter_parts(parts)
 	burst.start(parts, _meshes, _materials, global_transform * Vector3(0.0, GROUND_Y, 0.0), global_transform * Vector3.ZERO, shot, _seed, {"core_color": core_color, "edge_color": edge_color, "seed": _seed, "gutter": gutter}, Callable(DaemonArt, &"_step_shader_clock"), groups)
 	return burst
+
+
+## Optional extra parts appended on death (e.g. ConcealDaemon's glyph cells); default none.
+func _extra_shatter_parts(_parts: Array[Dictionary]) -> void:
+	pass
 
 
 # --- What the brain tells it (C27b). ---

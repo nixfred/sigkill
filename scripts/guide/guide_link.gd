@@ -57,6 +57,8 @@ enum State { STARTING, DETECTING, CHOOSING, READY }
 
 ## The link a scene left for the next one.
 static var _parked = null
+## Set right before an intentional arena reload so callers can distinguish reload from full teardown.
+static var _reloading := false
 
 # Set these before start(); the defaults are the real ones.
 ## An AiSourceDetector, or a test fake with its start, is_done, wait, cancel and poll_gpu.
@@ -146,8 +148,9 @@ var _release_names := PackedStringArray()
 ## release keeps failing.
 var _tidy_wait_ms := 0.0
 var _tidy_backoff_ms := 0.0
-## How many releases were waiting when the running tidy job started.
+## How many releases and seen watched-loads were waiting when the running tidy job started.
 var _tidy_release_before := 0
+var _tidy_watched_seen_before := 0
 
 
 func _init() -> void:
@@ -166,6 +169,25 @@ static func take_parked():
 	var link = _parked
 	_parked = null
 	return link
+
+
+## Marks that a scene reload is intentionally underway so GuideHud may park instead of shutting down.
+static func mark_reloading() -> void:
+	_reloading = true
+
+
+## Reads and clears the intentional-reload flag.
+static func consume_reloading() -> bool:
+	var was := _reloading
+	_reloading = false
+	return was
+
+
+## Shuts down and clears any parked link left over from an earlier scene.
+static func clear_parked() -> void:
+	var link = take_parked()
+	if link != null:
+		link.shut_down(null)
 
 
 ## Starts detection (or demo data). Once only.
@@ -222,6 +244,8 @@ func poll(delta_ms: float) -> void:
 				found = detector.wait()
 				if found != null:
 					_gpu_reading = reading_of(found)
+					if found.gpu_available:
+						_gpu_wait_ms = maxi(gpu_interval_ms, GPU_INTERVAL_FIRST_MS)
 				_choose()
 		State.CHOOSING:
 			_poll_choosing()
@@ -463,17 +487,20 @@ func pause(root: Node, deferred: bool = false) -> void:
 
 
 ## True when the game may offer to load a model: the adapter is a local Ollama server, a
-## port to load on is known (under the headless guard only a test's), and not demo data.
-func can_offer_load() -> bool:
+## port to load on is known (under the headless guard only a test's), not demo data, and
+## (when `cap >= 0`) the session call cap has not been exhausted.
+func can_offer_load(cap: int = -1) -> bool:
+	if cap >= 0 and calls >= cap:
+		return false
 	return not demo and adapter != null and adapter.source_name() == "ollama" and _load_port() > 0
 
 
 ## How the screens hint at loading a model: "loadable", "own_app" (another local server:
 ## the player loads one in its own app) or "".
-func load_hint() -> String:
+func load_hint(cap: int = -1) -> String:
 	if adapter == null or not is_local():
 		return ""
-	if can_offer_load():
+	if can_offer_load(cap):
 		return "loadable"
 	return "own_app" if adapter.source_name() != "ollama" else ""
 
@@ -488,9 +515,9 @@ func _load_port() -> int:
 
 
 ## Starts finding a model to offer (re-reading /api/ps first), after any loader job still
-## running. False if loading is not possible here or an offer or load is under way.
-func begin_offer() -> bool:
-	if not can_offer_load() or is_loading():
+## running. False if loading is not possible here, call cap is reached, or an offer/load runs.
+func begin_offer(cap: int = -1) -> bool:
+	if not can_offer_load(cap) or is_loading():
 		return false
 	_ensure_loader()
 	load_state = "checking"
@@ -577,6 +604,7 @@ func _start_loader_job(job: Callable, kind: String, id: int = 0) -> bool:
 	_loader.arm()
 	if kind == "tidy":
 		_tidy_release_before = _loader.release.size()
+		_tidy_watched_seen_before = _watched_seen_count()
 	_loader_thread = Thread.new()
 	_running_kind = kind
 	_running_id = id
@@ -598,7 +626,20 @@ func _request_unload() -> void:
 		if _running_kind == "load" or _running_kind == "offer":
 			_loader.cancel()
 		load_state = "cancelled"
+	elif load_state == "offer":
+		load_state = ""
 	_release_all = true
+
+
+func _watched_seen_count() -> int:
+	if _loader == null:
+		return 0
+	var count := 0
+	for name in _loader.watched:
+		var entry = _loader.watched[name]
+		if entry is Dictionary and entry.get("seen", false):
+			count += 1
+	return count
 
 
 ## Joins a finished loader job and reads its outcome; then hands any asked-for unloads to
@@ -617,8 +658,10 @@ func _tick_loader(ms: float) -> void:
 		_running_kind = ""
 		_game_loaded = _loader.current
 		if kind == "tidy":
-			# Back off while releases keep failing; start over once one goes through.
-			var stuck := _tidy_release_before > 0 and _loader.release.size() >= _tidy_release_before
+			# Back off while releases or seen watched-load unloads keep failing; reset on progress.
+			var release_stuck := _tidy_release_before > 0 and _loader.release.size() >= _tidy_release_before
+			var watched_stuck := _tidy_watched_seen_before > 0 and _watched_seen_count() >= _tidy_watched_seen_before
+			var stuck := release_stuck or watched_stuck
 			_tidy_backoff_ms = minf(maxf(_tidy_backoff_ms * 2.0, guide_tuning.load_watch_interval_ms), TIDY_BACKOFF_LAST_MS) if stuck else float(guide_tuning.load_watch_interval_ms)
 			_tidy_wait_ms = _tidy_backoff_ms
 	# Asked-for unloads go first, so a queued request runs against what is loaded after them.
@@ -725,6 +768,31 @@ func shut_down(root: Node) -> void:
 	if detector != null and detector.has_method("is_done") and not detector.is_done():
 		leftovers.keep(null, detector)  # its own worker; dropping it would join it here
 	_adopt(leftovers, root)
+
+
+func _notification(what: int) -> void:
+	# Dropped without shut_down(): cancel and join every active worker thread cleanly so
+	# Godot never destroys an unjoined Thread. Only engine and other objects' calls here.
+	if what != NOTIFICATION_PREDELETE:
+		return
+	if adapter != null and adapter.has_method("cancel"):
+		adapter.cancel()
+	if detector != null and detector.has_method("cancel"):
+		detector.cancel()
+	if _loader != null:
+		_loader.cancel()
+	if _loader_thread != null:
+		if _loader_thread.is_started():
+			_loader_thread.wait_to_finish()
+		_loader_thread = null
+	if _adapter_thread != null:
+		if _adapter_thread.is_started():
+			_adapter_thread.wait_to_finish()
+		_adapter_thread = null
+	if _gpu_thread != null:
+		if _gpu_thread.is_started():
+			_gpu_thread.wait_to_finish()
+		_gpu_thread = null
 
 
 static func _adopt(leftovers: Leftovers, root: Node, deferred: bool = false) -> void:

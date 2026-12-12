@@ -166,7 +166,7 @@ func load_file() -> String:
 	if path == "":
 		last_load = "defaults"
 		return last_load
-	if not FileAccess.file_exists(path):
+	if not FileAccess.file_exists(path) and not FileAccess.file_exists(SettingsFile.backup_path(path)):
 		last_load = "missing"
 		return last_load
 	var doc := SettingsFile.read(path)
@@ -275,12 +275,14 @@ static func checked(section: String, key: String, v: Variant) -> Variant:
 			if not (v is String):
 				return null
 			if key == "display_name":
-				return clean_name(v)
+				var cleaned := clean_name(v)
+				return cleaned if SettingsFile.value_ok(cleaned) else null
 			if key == "relay_url":
-				return v if RelayWire.url_ok(v) else null
+				return v if RelayWire.url_ok(v) and SettingsFile.value_ok(v) else null
 			if key == "feed_url":
-				return v if VoiceFeed.setting_ok(v) else null
-			return v if (spec[2] as Array).has(v) else null
+				var clean := (v as String).strip_edges()
+				return clean if VoiceFeed.setting_ok(clean) and SettingsFile.value_ok(clean) else null
+			return v if (spec[2] as Array).has(v) and SettingsFile.value_ok(v) else null
 	return null
 
 

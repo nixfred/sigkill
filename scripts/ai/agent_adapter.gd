@@ -23,6 +23,8 @@ var command_path := ""
 var scratch_root := SCRATCH_ROOT
 
 var _process: Process
+var _active_request: RefCounted = null
+var _active_workdir := ""
 
 
 func _init(path: String = "", tuning_resource: Resource = null) -> void:
@@ -74,10 +76,14 @@ func _begin(request: RefCounted) -> String:
 	var prepared := _prepare(dir)
 	if prepared != "":
 		return prepared
+	_active_request = request
+	_active_workdir = dir
 	_process = Process.new()
 	if not _process.start(command_path, arguments(request, dir), closes_stdin(), stdout_cap()):
 		_process = null
+		_clear_active()
 		return "launch_failed"
+	_after_start(request)
 	return ""
 
 
@@ -86,11 +92,22 @@ func _prepare(_dir: String) -> String:
 	return ""
 
 
+## Hook run immediately after the child process launches (e.g., to send an NDJSON prompt).
+func _after_start(_request: RefCounted) -> void:
+	pass
+
+
+func _clear_active() -> void:
+	_active_request = null
+	_active_workdir = ""
+
+
 func _step() -> Dictionary:
 	if _process == null or not _process.poll():
 		return {}
 	var done := _finish(_process)
 	_process = null
+	_clear_active()
 	return done
 
 
@@ -106,6 +123,7 @@ func _abort() -> void:
 	if _process != null:
 		_process.stop()
 		_process = null
+	_clear_active()
 
 
 ## How much of the agent's output is read: the tuning's cap, never over 64 KiB, even if the

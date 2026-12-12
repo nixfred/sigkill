@@ -10,6 +10,8 @@ extends StaticBody3D
 ## Cosmetic fiction: "root" and "mode 0700" are words on a panel. Nothing real is checked or changed.
 
 const Palette = preload("res://scripts/palette.gd")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 
 const GROUP := "mission_doors"
 ## Seconds the panel takes to sink out of the way, and to rise back; past this share open it stops nothing.
@@ -21,15 +23,20 @@ const FRAME := 0.16
 const GLOW := 2.4
 const WORDS := "ROOT ONLY"
 const MODE := "mode 0700  owner root"
+const CUE_GAIN := 0.45
 
 ## Across and tall, metres (set before it enters the tree).
 var span := Vector2(3.4, 3.6)
+## Held while the mission is paused: stops the panel where it stands.
+var held := false
 
 var _open := 0.0
 var _want := false
 var _panel: Node3D
 var _shape: CollisionShape3D
 var _labels: Array[Label3D] = []
+var _cue: AudioStreamPlayer = null
+var _cues := {}
 
 
 func _ready() -> void:
@@ -90,6 +97,8 @@ func _ready() -> void:
 
 ## Open while `on` (the player root): the panel sinks; shut again as it ends.
 func set_open(on: bool) -> void:
+	if on != _want:
+		_play_cue("door_open" if on else "door_shut")
 	_want = on
 
 
@@ -103,9 +112,22 @@ func blocking() -> bool:
 	return _open < OPEN_PAST
 
 
-func _process(delta: float) -> void:
+func _exit_tree() -> void:
+	if _cue != null and is_instance_valid(_cue):
+		_cue.stop()
+	_cues.clear()
+
+
+func _physics_process(delta: float) -> void:
+	if held:
+		return
 	var before := _open
-	_open = move_toward(_open, 1.0 if _want else 0.0, delta / (OPEN_S if _want else SHUT_S))
+	var target := 1.0 if _want else 0.0
+	var next_open := move_toward(_open, target, delta / (OPEN_S if _want else SHUT_S))
+	# Never close onto a player or daemon standing inside the doorway.
+	if not _want and _open >= OPEN_PAST and next_open < OPEN_PAST and not _doorway_clear():
+		next_open = maxf(_open, OPEN_PAST + 0.02)
+	_open = next_open
 	if _open != before:
 		var k := _open * _open * (3.0 - 2.0 * _open)
 		_panel.position.y = -span.y * k
@@ -113,3 +135,38 @@ func _process(delta: float) -> void:
 		for label in _labels:
 			label.modulate = Color(Palette.HOSTILE_RED, fade)
 	_shape.disabled = not blocking()
+
+
+## True when no player or daemon overlaps the doorway volume (same layer mask pattern as CacheField).
+func _doorway_clear() -> bool:
+	var w := get_world_3d()
+	if w == null or w.direct_space_state == null:
+		return true
+	var q := PhysicsShapeQueryParameters3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(span.x + 0.4, span.y, THICK + 0.8)
+	q.shape = box
+	q.transform = global_transform * Transform3D(Basis.IDENTITY, Vector3(0.0, span.y * 0.5, 0.0))
+	q.collision_mask = 0xFFFFFFFE
+	q.collide_with_areas = false
+	q.exclude = [get_rid()]
+	return w.direct_space_state.intersect_shape(q, 1).is_empty()
+
+
+func _play_cue(kind: String) -> void:
+	if not is_inside_tree():
+		return
+	if _cue == null or not is_instance_valid(_cue):
+		_cue = AudioStreamPlayer.new()
+		_cue.name = "DoorCue"
+		_cue.bus = SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+		_cue.volume_db = SfxSynth.volume_db(CUE_GAIN)
+		add_child(_cue)
+	if not _cues.has(kind):
+		var stream: AudioStreamWAV = SfxSynth.campaign_cue(kind)
+		if stream == null:
+			stream = SfxSynth.breaker("uncloak" if kind == "door_open" else "empty")
+		_cues[kind] = stream
+	if _cues[kind] != null:
+		_cue.stream = _cues[kind]
+		_cue.play()

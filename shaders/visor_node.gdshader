@@ -38,7 +38,7 @@ void fragment() {
 	float kind = v_a.y;
 	float flash = v_a.z;
 	vec2 p = v_uv;
-	float aa = fwidth(p.y) * 1.5;
+	float aa = max(fwidth(p.y) * 1.5, 0.0001);
 	vec3 col = vec3(0.0);
 	float alpha = 0.0;
 	vec3 white = vec3(1.0, 0.97, 0.92);

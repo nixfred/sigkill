@@ -114,6 +114,7 @@ func _build() -> void:
 	size_low = 2.4
 	size_high = 2.4
 	elite_size = 2.4
+	elite = false
 	_tilt = lerpf(0.25, 0.45, dice(60, 0))
 	_axis = (Vector3.UP * cos(_tilt) + Vector3.RIGHT * sin(_tilt)).normalized()
 	_turned = TAU * dice(61, 0)
@@ -175,18 +176,20 @@ func _icosahedron() -> void:
 
 func _pose(t: float, delta: float) -> void:
 	var hurt := _hurt()
+	var tell := clampf(act_u, 0.0, 1.0) * drive_amount() if act == Act.TELL else 0.0
+	var strike := (1.0 - act_u) * drive_amount() if act == Act.STRIKE else 0.0
 	_blow = move_toward(_blow, 0.0, delta / BLOW_S)
 	_kick = move_toward(_kick, 0.0, 1.2 * delta)
 	var out := _blown()
-	var beat_hz := lerpf(BEAT_REST, BEAT_HOT, hurt)
+	var beat_hz := lerpf(BEAT_REST, BEAT_HOT, hurt) + 1.8 * tell
 	var beat := pow(maxf(sin(TAU * beat_hz * t), 0.0), 5.0)
 	var shake := recoil() * 2.0
-	_turned = fmod(_turned + TURN * delta, TAU)
-	_spun = fmod(_spun + (SPIN + HEAT_SPIN * hurt + _kick) * delta, TAU)
+	_turned = fmod(_turned + TURN * (1.0 + 1.5 * tell) * delta, TAU)
+	_spun = fmod(_spun + (SPIN + HEAT_SPIN * hurt + 1.4 * tell + _kick) * delta, TAU)
 	var frame := Basis(Vector3.UP, _turned) * Basis(_axis, _spun)
 	var middle := shake
-	# The cage: thirty struts between twelve nodes, flung out from the middle by a hit and drawn back in.
-	var r := CAGE_R * (1.0 + BLOW_OUT * out)
+	# The cage: thirty struts between twelve nodes, drawing in tight on TELL and snapping out on STRIKE/blow-apart.
+	var r := CAGE_R * (1.0 + BLOW_OUT * out - 0.14 * tell + 0.08 * strike)
 	var shed := _shedding()
 	for i in STRUTS:
 		var e := _edges[i]
@@ -207,31 +210,31 @@ func _pose(t: float, delta: float) -> void:
 		var at: Vector3 = frame * _verts[i] * r
 		if i == _shed_node and shed > 0.0:
 			at += at.normalized() * SHED_OUT * sin(PI * shed)  # the node flung out as a child comes off it
-		orient(_nodes[i], at + middle, at.normalized(), NODE_M * (1.0 + 0.4 * beat), NODE_M * 0.8)
-		brighten(_nodes[i], NODE_GLOW + 0.9 * beat + 1.2 * hurt + 2.5 * out + 2.0 * (shed if i == _shed_node else 0.0))
-	# The gimbals: three seam rings on three axes, each turning its own way.
+		orient(_nodes[i], at + middle, at.normalized(), NODE_M * (1.0 + 0.4 * beat + 0.35 * tell), NODE_M * 0.8)
+		brighten(_nodes[i], NODE_GLOW + 0.7 * beat + 0.9 * hurt + 1.8 * tell + 1.2 * strike + 2.0 * out + 1.8 * (shed if i == _shed_node else 0.0))
+	# The gimbals: three seam rings on three axes, spinning up and flaring brightly during TELL wind-up.
 	for k in RINGS:
-		_rings_turned[k] = fmod(_rings_turned[k] + (_ring_spin[k] + _kick * 0.5) * delta, TAU)
+		_rings_turned[k] = fmod(_rings_turned[k] + (_ring_spin[k] * (1.0 + 2.5 * tell) + _kick * 0.5) * delta, TAU)
 		var axis_k := [Vector3.RIGHT, Vector3.UP, Vector3.BACK][k] as Vector3
 		var turn := Basis(axis_k, _ring_phase[k] + _rings_turned[k])
 		var ring_axis: Vector3 = frame * (turn * [Vector3.UP, Vector3.BACK, Vector3.RIGHT][k])
-		var ring_r: float = RING_R[k] * (1.0 + 0.25 * out)
-		orient(_rings[k], middle + ring_axis * 0.0, ring_axis, 0.06, ring_r * 2.0)
-		brighten(_rings[k], RING_GLOW + 0.5 * beat + 0.8 * hurt + 1.5 * out)
+		var ring_r: float = RING_R[k] * (1.0 + 0.25 * out - 0.12 * tell + 0.1 * strike)
+		orient(_rings[k], middle + ring_axis * 0.0, ring_axis, 0.06 * (1.0 + 0.4 * tell), ring_r * 2.0)
+		brighten(_rings[k], RING_GLOW + 0.5 * beat + 0.7 * hurt + 1.9 * tell + 1.2 * strike + 1.4 * out)
 	# The collars: two bands of six plates round the middle, turning against each other, leaning out as it is hurt.
 	for k in COLLARS:
-		_collars_turned[k] = fmod(_collars_turned[k] + (_collar_spin[k] * (1.0 + 0.8 * hurt) + _kick * (1.0 if k == 0 else -1.0)) * delta, TAU)
+		_collars_turned[k] = fmod(_collars_turned[k] + (_collar_spin[k] * (1.0 + 0.8 * hurt + 2.2 * tell) + _kick * (1.0 if k == 0 else -1.0)) * delta, TAU)
 		var band := Basis(Vector3.RIGHT, PI * 0.5) if k == 1 else Basis.IDENTITY
 		for j in PLATES_PER_COLLAR:
 			var a := _collars_turned[k] + TAU * float(j) / PLATES_PER_COLLAR
 			var radial: Vector3 = frame * (band * Vector3(cos(a), 0.0, sin(a)))
 			var tangent: Vector3 = frame * (band * Vector3(-sin(a), 0.0, cos(a)))
 			var up := radial.cross(tangent).normalized()
-			var lean := Basis(tangent, 0.35 * hurt + 0.6 * out)
+			var lean := Basis(tangent, 0.35 * hurt + 0.6 * out + 0.25 * tell)
 			var basis := lean * Basis(tangent * PLATE.x, radial * PLATE.y, up * PLATE.z)
-			lay(_collars[k * PLATES_PER_COLLAR + j], middle + radial * COLLAR_R * (1.0 + 0.4 * out), basis)
-	# The shutters round the heart: six plates in a ring, closed at rest, opening as it is hurt and blown.
-	var open := clampf(0.25 + 0.75 * hurt + 0.6 * out, 0.0, 1.2)
+			lay(_collars[k * PLATES_PER_COLLAR + j], middle + radial * COLLAR_R * (1.0 + 0.4 * out - 0.1 * tell), basis)
+	# The shutters round the heart: six plates in a ring, cracking wide during TELL/STRIKE to telegraph volleys.
+	var open := clampf(0.25 + 0.75 * hurt + 0.6 * out + 0.45 * tell + 0.35 * strike, 0.0, 1.25)
 	for i in SHUTTERS:
 		var a := TAU * float(i) / SHUTTERS + _spun * 0.5
 		var radial := Vector3(cos(a), 0.0, sin(a))
@@ -239,24 +242,24 @@ func _pose(t: float, delta: float) -> void:
 		var tip := Basis(tangent, -0.9 * open)
 		var basis := frame * (tip * Basis(tangent * SHUT_PLATE.x, radial * SHUT_PLATE.y, Vector3.UP * SHUT_PLATE.z))
 		lay(_shutters[i], middle + frame * (radial * (SHUT_R + SHUT_OPEN * open)), basis)
-	# The heart and its halo: white-hot, beating, brighter the more it is hurt; blazing as it blows apart.
-	orient(_heart, middle, frame * Vector3.UP, HEART_M * (1.0 + 0.25 * beat + 0.4 * out), HEART_M * 0.9 * (1.0 + 0.2 * beat))
-	brighten(_heart, 2.6 + 1.4 * beat + 2.0 * hurt + 4.0 * out)
-	orient(_halo, middle, frame * _axis, 0.05, (HEART_M * 2.6) * (1.0 + 0.4 * out + 0.1 * beat))
-	brighten(_halo, 1.3 + 0.6 * beat + 1.2 * hurt + 2.0 * out)
+	# The heart and its halo: blazing during TELL and STRIKE, while kept readable under AgX bloom.
+	orient(_heart, middle, frame * Vector3.UP, HEART_M * (1.0 + 0.25 * beat + 0.35 * tell + 0.4 * out), HEART_M * 0.9 * (1.0 + 0.2 * beat + 0.3 * tell))
+	brighten(_heart, minf(2.0 + 0.9 * beat + 1.2 * hurt + 1.8 * tell + 1.4 * strike + 2.4 * out, 5.2))
+	orient(_halo, middle, frame * _axis, 0.05 * (1.0 + 0.5 * tell), (HEART_M * 2.6) * (1.0 + 0.4 * out + 0.1 * beat - 0.25 * tell + 0.3 * strike))
+	brighten(_halo, 1.1 + 0.5 * beat + 0.9 * hurt + 1.8 * tell + 1.2 * strike + 1.6 * out)
 	# Heat off the heart: eight trails streaming out and round, their roots at the heart, faster as it is hurt.
 	for i in TRAILS:
-		var u := fposmod(_trail_phase[i] + t * (0.25 + 0.3 * hurt), 1.0)
+		var u := fposmod(_trail_phase[i] + t * (0.25 + 0.3 * hurt + 0.4 * tell), 1.0)
 		var a := TAU * (_trail_phase[i] * 3.0 + u * 0.5)
 		var el := sin(TAU * (u + _trail_phase[i]))
 		var dir := (frame * Vector3(cos(a) * cos(el * 0.9), sin(el * 0.9), sin(a) * cos(el * 0.9))).normalized()
 		var near := HEART_M * 0.8 + 0.1 * beat
-		var far := lerpf(0.9, 1.6, u) * (1.0 + 0.3 * out)
-		bone(_trails[i], middle + dir * near, middle + dir * far, 0.05 * (1.0 + 0.5 * beat))
-		brighten(_trails[i], 1.2 + 0.8 * beat + 1.0 * hurt)
+		var far := lerpf(0.9, 1.6, u) * (1.0 + 0.3 * out + 0.35 * tell)
+		bone(_trails[i], middle + dir * near, middle + dir * far, 0.05 * (1.0 + 0.5 * beat + 0.4 * tell))
+		brighten(_trails[i], 1.1 + 0.6 * beat + 0.8 * hurt + 1.2 * tell)
 	if _lamp != null:
 		_lamp.position = middle
-		_lamp.light_energy = (LAMP_ENERGY + LAMP_BEAT * beat + LAMP_BLOW * out + LAMP_HEAT * hurt) * ArenaArt.light_level
+		_lamp.light_energy = (LAMP_ENERGY + LAMP_BEAT * beat + LAMP_BLOW * out + LAMP_HEAT * hurt + 4.0 * tell + 3.0 * strike) * ArenaArt.light_level
 
 
 ## How hurt it is, 0 whole to 1 at death's door, from its dummy's health.

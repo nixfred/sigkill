@@ -32,6 +32,7 @@ var _placed := false
 
 var _orbit := 0.38
 var _spin := 0.5
+var _spin_angle := 0.0
 var _shield_size := Vector2(0.42, 0.5)
 var _heart_y := 0.55
 var _ant_len := 0.55
@@ -109,7 +110,7 @@ func heart_glow() -> float:
 	return part_custom(_heart).g if _heart >= 0 else 0.0
 
 
-func _pose(t: float, _delta: float) -> void:
+func _pose(t: float, delta: float) -> void:
 	var tell := act_u if act == Act.TELL else 0.0
 	var fire := 1.0 - act_u if act == Act.STRIKE else 0.0
 	var kick := recoil() * 0.4
@@ -118,7 +119,8 @@ func _pose(t: float, _delta: float) -> void:
 		for i in _static.size():
 			put(_static[i], _static_xf[i])
 	var heart := Vector3(0.0, _heart_y, 0.0) + kick
-	var spin := t * _spin * (1.0 + 5.0 * tell * tell) + tell * 2.0
+	_spin_angle = fmod(_spin_angle + delta * _spin * (1.0 + 5.0 * tell * tell), TAU)
+	var spin := _spin_angle + tell * 2.0
 	orient(_heart, heart, Vector3.UP, 0.42 * (1.0 + 0.25 * tell + 0.2 * fire), 0.34 * (1.0 + 0.25 * tell + 0.2 * fire))
 	brighten(_heart, lerpf(HEART_GLOW, HEART_FLARE, maxf(tell, fire)))
 	for r in _rings.size():

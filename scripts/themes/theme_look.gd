@@ -151,3 +151,33 @@ func swatches() -> Array[Color]:
 	for key in ["background", "red", "green", "yellow", "blue", "magenta", "cyan", "foreground", "muted", "bright_red", "bright_green", "bright_yellow", "bright_blue", "bright_magenta", "bright_cyan", "bright_foreground"]:
 		out.append(palette.color(key))
 	return out
+
+
+## Canonical un-graded source colours for the 16-swatch strip: when drawn under ThemeGrade, ThemeLook.grade() maps each
+## one cleanly to this theme's true palette colour without double-grading or light-theme inversion.
+func swatch_sources() -> Array[Color]:
+	var keys := ["background", "red", "green", "yellow", "blue", "magenta", "cyan", "foreground", "muted", "bright_red", "bright_green", "bright_yellow", "bright_blue", "bright_magenta", "bright_cyan", "bright_foreground"]
+	var hue_for := {
+		"red": 350.0, "green": 130.0, "yellow": 42.0, "blue": 228.0, "magenta": 265.0, "cyan": 178.0,
+		"bright_red": 350.0, "bright_green": 85.0, "bright_yellow": 60.0, "bright_blue": 200.0, "bright_magenta": 300.0, "bright_cyan": 160.0,
+	}
+	var out: Array[Color] = []
+	for key in keys:
+		if hue_for.has(key):
+			var deg := float(hue_for[key])
+			var target := hue_target(deg)
+			var top := maxf(target.r, maxf(target.g, target.b))
+			var v := 0.87 if light else (clampf(top * LIFT_MOST, 0.55, 1.0) if key == "bright_red" else clampf(top, 0.45, 1.0))
+			out.append(Color.from_hsv(deg / 360.0, 1.0, v))
+		else:
+			var want := palette.color(key)
+			var best_i := 0
+			var best_d := INF
+			for i in ramp.size():
+				var d := Vector3(ramp[i].r - want.r, ramp[i].g - want.g, ramp[i].b - want.b).length_squared()
+				if d < best_d:
+					best_d = d
+					best_i = i
+			var g := float(RAMP_AT[best_i])
+			out.append(Color(g, g, g))
+	return out

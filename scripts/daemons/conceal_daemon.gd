@@ -184,6 +184,22 @@ func _ready() -> void:
 	_chirp_wait = lerpf(CHIRP_S.x, CHIRP_S.y, dice(98, 0))
 
 
+func _exit_tree() -> void:
+	if _chirp != null:
+		_chirp.stop()
+
+
+func _extra_shatter_parts(parts: Array[Dictionary]) -> void:
+	if _cell_mm == null or reveal <= 0.1:
+		return
+	for i in _cell_count:
+		var xf := _cell_mm.get_instance_transform(i)
+		var c := _cell_mm.get_instance_custom_data(i)
+		if xf.basis.determinant() <= 0.0000001 or c.b <= 0.05:
+			continue
+		parts.append({"shape": Shape.CUBE, "look": Look.CORE, "xf": global_transform * xf, "custom": Color(c.r, 1.2, c.b, 0.0), "group": -1})
+
+
 ## Shown (its theme up) or concealed; `at_once` skips the print.
 func set_shown(on: bool, at_once: bool = false) -> void:
 	shown_wanted = on
@@ -312,14 +328,16 @@ static func _make_chirp() -> AudioStreamWAV:
 	var data := PackedByteArray()
 	data.resize(count * 2)
 	var phase := 0.0
+	var phase2 := 0.0
 	for i in count:
 		var tt := float(i) / rate
 		var blip := int(tt / 0.085)
 		var in_blip := fposmod(tt, 0.085)
 		var freq := 2400.0 - 380.0 * blip
 		phase = fmod(phase + TAU * freq / rate, TAU)
+		phase2 = fmod(phase2 + TAU * freq * 2.01 / rate, TAU)
 		var env := minf(in_blip / 0.004, 1.0) * maxf(1.0 - in_blip / 0.05, 0.0)
-		var v := (sin(phase) * 0.7 + sin(phase * 2.01) * 0.2) * env * 0.5
+		var v := (sin(phase) * 0.7 + sin(phase2) * 0.2) * env * 0.5
 		data.encode_s16(i * 2, int(clampf(v, -1.0, 1.0) * 32767.0))
 	var stream := AudioStreamWAV.new()
 	stream.format = AudioStreamWAV.FORMAT_16_BITS

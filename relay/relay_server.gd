@@ -37,6 +37,8 @@ const RoomCode = preload("res://scripts/net/room_code.gd")
 const COOKIE_WINDOW_S := 30
 const HOUSEKEEPING_S := 0.5
 const RATE_WINDOW_S := 60.0
+## Maximum packets drained per socket per poll() tick so one noisy source cannot starve other rooms or housekeeping.
+const DRAIN_BUDGET := 256
 ## Settings: [environment variable, flag, default, least, most]. Every one can be given as
 ## SIGKILL_RELAY_<NAME> or --<name>; a flag wins.
 const SETTINGS := {
@@ -72,8 +74,10 @@ class Slot:
 class Room:
 	var code := ""
 	var protocol := 0
-	## The registering source address, only while the code lives: the per-address room cap.
+	## The registering source address, only while the code lives.
 	var owner := ""
+	## The registering source address for as long as the room holds sockets or slots: the per-address room cap.
+	var creator_ip := ""
 	var code_until := 0.0
 	var host_token := PackedByteArray()
 	var join_token := PackedByteArray()
@@ -218,7 +222,9 @@ func poll(now: float) -> void:
 	if _control == null:
 		return
 	_now = now
-	while _control.get_available_packet_count() > 0:
+	var budget := DRAIN_BUDGET
+	while budget > 0 and _control.get_available_packet_count() > 0:
+		budget -= 1
 		var data := _control.get_packet()
 		_on_control(data, _control.get_packet_ip(), _control.get_packet_port(), now)
 	for room in _all:
@@ -274,13 +280,20 @@ func _on_control(data: PackedByteArray, ip: String, port: int, now: float) -> vo
 
 func _register(req: Dictionary, ip: String, port: int, now: float) -> void:
 	var code: String = req["code"]
-	if _rooms.has(code) and _rooms[code].live(now):
-		counters["taken"] += 1
-		_reply(ip, port, Wire.Status.TAKEN, code)
-		return
+	if _rooms.has(code):
+		if _rooms[code].live(now):
+			counters["taken"] += 1
+			_reply(ip, port, Wire.Status.TAKEN, code)
+			return
+		# Expired code still sitting in _rooms before the next housekeeping sweep: reap cleanly so it cannot leak in _all.
+		var stale: Room = _rooms[code]
+		_end_code(stale)
+		if now - stale.last_active >= config["idle_s"]:
+			_free_room(stale)
+			_all.erase(stale)
 	var owned := 0
-	for room in _rooms.values():
-		if room.owner == ip and room.live(now):
+	for other in _all:
+		if other.creator_ip == ip:
 			owned += 1
 	if _all.size() >= config["max_rooms"] or owned >= config["rooms_per_ip"]:
 		counters["busy"] += 1
@@ -303,6 +316,7 @@ func _register(req: Dictionary, ip: String, port: int, now: float) -> void:
 	room.code = code
 	room.protocol = req["protocol"]
 	room.owner = ip
+	room.creator_ip = ip
 	room.code_until = now + config["room_ttl_s"]
 	room.host_token = _crypto.generate_random_bytes(Wire.TOKEN_SIZE)
 	room.join_token = _crypto.generate_random_bytes(Wire.TOKEN_SIZE)
@@ -333,8 +347,8 @@ func _resolve(req: Dictionary, ip: String, port: int, now: float) -> void:
 	_reply(ip, port, Wire.Status.OK, code, room.protocol, room.join.get_local_port(), int(ceil(room.code_until - now)), room.join_token)
 
 
-## The code is released at once (it answers "expired" for a while); the room keeps its ports
-## for any match already running through it, until that goes idle.
+## The code is released at once (it answers "expired" for a while); an unused room gives its
+## ports back immediately, while a room with active joiners keeps its ports until idle.
 func _close(req: Dictionary) -> void:
 	var room = _rooms.get(req["code"])
 	if room == null or room.host_token != req["token"]:
@@ -342,12 +356,24 @@ func _close(req: Dictionary) -> void:
 		return
 	counters["closed"] += 1
 	_end_code(room)
+	if not _has_joiner(room):
+		_free_room(room)
+		_all.erase(room)
+
+
+func _has_joiner(room: Room) -> bool:
+	for slot in room.slots:
+		if slot.joiner_ip != "":
+			return true
+	return false
 
 
 func _end_code(room: Room) -> void:
-	_rooms.erase(room.code)
-	_expired[room.code] = _now + config["expired_s"]
-	room.code = ""
+	if room.code != "":
+		if _rooms.get(room.code) == room:
+			_rooms.erase(room.code)
+			_expired[room.code] = _now + config["expired_s"]
+		room.code = ""
 	room.owner = ""
 
 
@@ -412,11 +438,13 @@ func _cookie_ok(cookie: PackedByteArray, ip: String, port: int, now: float) -> b
 # --- Data. ---
 
 func _drain_room(room: Room, now: float) -> void:
-	while room.join.get_available_packet_count() > 0:
+	var join_budget := DRAIN_BUDGET
+	while join_budget > 0 and room.join.get_available_packet_count() > 0:
+		join_budget -= 1
 		var data := room.join.get_packet()
 		var ip := room.join.get_packet_ip()
 		var port := room.join.get_packet_port()
-		if not _payload_ok(data, room, now):
+		if not _size_ok(data):
 			continue
 		var probe := Wire.parse_probe(data)
 		var slot = _joiner_slot(room, ip, port)
@@ -424,11 +452,16 @@ func _drain_room(room: Room, now: float) -> void:
 			if probe["kind"] != Wire.Probe.JOIN or probe["token"] != room.join_token:
 				counters["dropped_bad"] += 1
 				continue
+			var allocated := false
 			if slot == null:
 				slot = _free_slot(room)
 				if slot == null:
 					counters["dropped_full"] += 1
 					continue
+				allocated = true
+			if not _payload_ok(data, room, now):
+				continue
+			if allocated:
 				slot.joiner_ip = ip
 				slot.joiner_port = port
 			slot.last_seen = now
@@ -440,6 +473,8 @@ func _drain_room(room: Room, now: float) -> void:
 		if slot.host_ip == "":
 			counters["dropped_unknown_source"] += 1  # the host has not opened this slot's path yet
 			continue
+		if not _payload_ok(data, room, now):
+			continue
 		slot.last_seen = now
 		room.last_active = now
 		slot.host_side.set_dest_address(slot.host_ip, slot.host_port)
@@ -447,16 +482,20 @@ func _drain_room(room: Room, now: float) -> void:
 		counters["relayed_packets"] += 1
 		counters["relayed_bytes"] += data.size()
 	for slot in room.slots:
-		while slot.host_side.get_available_packet_count() > 0:
+		var host_budget := DRAIN_BUDGET
+		while host_budget > 0 and slot.host_side.get_available_packet_count() > 0:
+			host_budget -= 1
 			var data: PackedByteArray = slot.host_side.get_packet()
 			var ip: String = slot.host_side.get_packet_ip()
 			var port: int = slot.host_side.get_packet_port()
-			if not _payload_ok(data, room, now):
+			if not _size_ok(data):
 				continue
 			var probe := Wire.parse_probe(data)
 			if not probe.is_empty():
 				if probe["kind"] != Wire.Probe.HOST or probe["token"] != room.host_token:
 					counters["dropped_bad"] += 1
+					continue
+				if not _payload_ok(data, room, now):
 					continue
 				slot.host_ip = ip
 				slot.host_port = port
@@ -464,6 +503,8 @@ func _drain_room(room: Room, now: float) -> void:
 				continue
 			if ip != slot.host_ip or port != slot.host_port or slot.joiner_ip == "":
 				counters["dropped_unknown_source"] += 1
+				continue
+			if not _payload_ok(data, room, now):
 				continue
 			slot.last_seen = now
 			room.last_active = now
@@ -473,10 +514,17 @@ func _drain_room(room: Room, now: float) -> void:
 			counters["relayed_bytes"] += data.size()
 
 
-## False, counted, for a datagram over the payload cap or past the room's packet rate.
-func _payload_ok(data: PackedByteArray, room: Room, now: float) -> bool:
+## False, counted, for an empty or oversize datagram, without touching a room's packet rate.
+func _size_ok(data: PackedByteArray) -> bool:
 	if data.size() > config["max_payload"] or data.is_empty():
 		counters["dropped_oversize" if not data.is_empty() else "dropped_bad"] += 1
+		return false
+	return true
+
+
+## False, counted, for a datagram over the payload cap or past the room's packet rate.
+func _payload_ok(data: PackedByteArray, room: Room, now: float) -> bool:
+	if not _size_ok(data):
 		return false
 	if now - room.window_start >= 1.0:
 		room.window_start = now
@@ -530,6 +578,7 @@ func _housekeeping(now: float) -> void:
 
 
 func _free_room(room: Room) -> void:
+	room.creator_ip = ""
 	if room.join != null:
 		room.join.close()
 	for slot in room.slots:

@@ -80,7 +80,7 @@ class FakeFeed:
 		while server.is_connection_available():
 			var peer := server.take_connection()
 			connections += 1
-			_peers.append({"peer": peer, "buf": PackedByteArray(), "done": false, "age": 0})
+			_peers.append({"peer": peer, "buf": PackedByteArray(), "out": PackedByteArray(), "done": false, "age": 0})
 		var keep: Array = []
 		for e in _peers:
 			var peer: StreamPeerTCP = e["peer"]
@@ -96,40 +96,53 @@ class FakeFeed:
 			if not e["done"] and (e["buf"] as PackedByteArray).get_string_from_ascii().contains("\r\n\r\n"):
 				e["done"] = true
 				e["age"] = 0
-				_answer(peer)
-			if e["done"] and mode != "hang" and e["age"] > 20:
+				_answer(e)
+			var out: PackedByteArray = e["out"]
+			if not out.is_empty():
+				var res: Array = peer.put_partial_data(out)
+				var err: int = int(res[0])
+				var sent: int = int(res[1])
+				if err != OK:
+					peer.disconnect_from_host()
+					continue
+				if sent > 0:
+					e["out"] = out.slice(sent) if sent < out.size() else PackedByteArray()
+					e["age"] = 0
+			if e["done"] and (e["out"] as PackedByteArray).is_empty() and mode != "hang" and e["age"] > 20:
 				peer.disconnect_from_host()
 				continue
 			keep.append(e)
 		_peers = keep
 
-	func _answer(peer: StreamPeerTCP) -> void:
+	func _answer(e: Dictionary) -> void:
+		var peer: StreamPeerTCP = e["peer"]
 		answered += 1
 		match mode:
 			"rows":
-				_send(peer, "200 OK", JSON.stringify(rows))
+				_send(e, "200 OK", JSON.stringify(rows))
 			"junk":
-				_send(peer, "200 OK", "<html>this is not a feed</html>")
+				_send(e, "200 OK", "<html>this is not a feed</html>")
 			"error":
-				_send(peer, "500 Internal Server Error", "{}")
+				_send(e, "500 Internal Server Error", "{}")
 			"big":
 				var pad := "x".repeat(1024)
 				var many: Array = []
 				for i in 300:
 					many.append({"id": i, "media": 0, "text": pad})
-				_send(peer, "200 OK", JSON.stringify(many))
+				_send(e, "200 OK", JSON.stringify(many))
 			"redirect":
-				peer.put_data(("HTTP/1.1 302 Found\r\nLocation: http://example.invalid/lines\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").to_ascii_buffer())
+				e["out"] = ("HTTP/1.1 302 Found\r\nLocation: http://example.invalid/lines\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").to_ascii_buffer()
 			"slam":
 				peer.disconnect_from_host()
 			"hang":
 				pass
 
-	func _send(peer: StreamPeerTCP, status: String, body: String) -> void:
+	func _send(e: Dictionary, status: String, body: String) -> void:
 		var bytes := body.to_utf8_buffer()
 		var head := "HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % [status, bytes.size()]
-		peer.put_data(head.to_ascii_buffer())
-		peer.put_data(bytes)
+		var out := head.to_ascii_buffer()
+		out.append_array(bytes)
+		e["out"] = out
 
 	func stop() -> void:
 		for e in _peers:

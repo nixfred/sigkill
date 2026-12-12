@@ -132,12 +132,17 @@ func damage(amount: float, by: Node, way: Vector3) -> bool:
 func flatline(what: String, by: Node, way: Vector3) -> bool:
 	if not shown() or player == null or not is_instance_valid(player) or not player.alive or not alive() or protected():
 		return false
-	var outcome := combat.damage_player(ME, ME, combat.health_of(ME) + tuning.max_health)
+	var before := combat.health_of(ME)
+	var outcome := combat.damage_player(ME, ME, before + tuning.max_health)
 	if outcome.is_empty() or not outcome["killed"]:
 		return false
+	var taken: float = before - outcome["health"]
 	flatlined_now = true
 	combat.states[ME]["respawn_left"] = INF  # held: only a new run brings it back
 	flash_left = tuning.damage_flash_s
+	if player.has_method("take_hit"):
+		player.take_hit(taken)
+	hurt.emit(taken, outcome["health"], by)
 	killer = by
 	_die(what, way)
 	flatlined.emit(what)
@@ -156,6 +161,8 @@ func _physics_process(delta: float) -> void:
 			if player != null and is_instance_valid(player) and not player.alive and not session.dead.get(session.my_id, false):
 				player.set_alive(true)
 		return
+	if not shown() and (flatlined_now or not alive()):
+		_respawn(true)
 	for id in combat.tick(delta):
 		if id == ME:
 			_respawn(true)

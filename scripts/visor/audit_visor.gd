@@ -36,6 +36,7 @@ extends Node3D
 
 const Privacy = preload("res://scripts/boot/guide_settings.gd")
 const Dummy = preload("res://scripts/target_dummy.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 
 const GROUP := &"audit_visor"
 const NODE_NAME := "AuditVisor"
@@ -108,6 +109,9 @@ var _clock := 0.0
 var _fit_size := -1
 ## The process hunt's ancestor rings (W1): {pid: node id}.
 var _hunt_rings := {}
+var _sfx_pool: Array[AudioStreamPlayer] = []
+var _sfx_next := 0
+static var _sever_wavs := {}
 
 
 static func of(node: Node) -> AuditVisor:
@@ -128,11 +132,23 @@ func _ready() -> void:
 	_collapse = VisorCollapse.new()
 	add_child(_collapse)
 	_collapse.set_hues(HUE_TRON, HUE_CYBER, HUE_MATRIX)
+	SettingsApply.ensure_buses()
+	var bus: StringName = SettingsApply.bus_or_master(SettingsApply.EFFECTS)
+	for i in 3:
+		var p := AudioStreamPlayer.new()
+		p.name = "VisorSfx%d" % i
+		p.bus = bus
+		p.volume_db = -6.0
+		add_child(p)
+		_sfx_pool.append(p)
 	if flag_on or remembered:
 		set_on(true)
 
 
 func _exit_tree() -> void:
+	for p in _sfx_pool:
+		if is_instance_valid(p):
+			p.stop()
 	if flag_on:
 		print("audit visor: on (--visor): most lines %d, severs %d, reaped by sever %d, held %d, mission reaps drawn %d" % [most_lines, severs, reaped_by_sever, held, mission_reaps_drawn])
 	if real_reader != null:
@@ -208,13 +224,20 @@ func _sync() -> void:
 	var h: ProcTree.ProcNode = tree.node(tree.hidden)
 	if h.body != null and (not is_instance_valid(h.body) or h.body.is_queued_for_deletion()):
 		h.body = null
+	# Prune freed/exiting daemon refs so _tags_off never leaks across long sessions.
+	for iid in _tags_off.keys():
+		var b = _tags_off[iid]
+		if not is_instance_valid(b) or b.is_queued_for_deletion():
+			_tags_off.erase(iid)
 
 
 static func _rank(body: Node) -> int:
 	var kind := MissionRunner.kind_of(body)
 	if kind == "shell" or kind == "parent" or kind == "core":
 		return 0
-	return 1 if kind == "rogue" else (2 if kind == "swarm" else 3)
+	if body.has_meta(&"proc") and not _thread_drone(body):
+		return 1 if kind == "nest" else 2
+	return 1 if kind == "rogue" else (2 if kind == "swarm" else (4 if _thread_drone(body) else 3))
 
 
 ## Node of a daemon the mission names as a parent, registered first if it stands and is not yet: -1 for none.
@@ -249,7 +272,7 @@ func _register(body: Node3D, stage: MissionStage) -> void:
 		_hunt_label(n, int(body.get_meta(&"proc_pid", 0)), hunt)
 	var art = body.art_node()
 	n.elite = art != null and art.elite
-	n.protected = stage != null or body.sealed or body.sessile()
+	n.protected = stage != null or body.sealed or body.sessile() or body.has_meta(&"fsmap") or body.has_meta(&"theme_shift") or body.has_meta(&"keys")
 	n.at = _point_of(body)
 	_by_body[body.get_instance_id()] = id
 	_listen(body)
@@ -369,6 +392,7 @@ func _sever_from(id: int) -> void:
 		severs += 1
 		var n: ProcTree.ProcNode = tree.node(id)
 		_collapse.burst(n.get_meta(&"floor", n.at), 1.5, n.pid)
+		_play_sever("fuse")
 		severed.emit(id, count)
 
 
@@ -436,6 +460,7 @@ func _step_fuses() -> void:
 		if on or f["act"]:  # a sever already running ends as it began; a mission's reap shows only with the visor on
 			_collapse.burst(_floor_of(cn), 1.0, cn.pid)
 			_spark(cn.at)
+			_play_sever("snap")
 		if f["act"] and cn.body != null and is_instance_valid(cn.body) and cn.body.is_alive():
 			cn.set_meta(&"cascading", true)
 			if cn.body.reap():
@@ -492,13 +517,26 @@ func _online() -> bool:
 	return session != null and is_instance_valid(session) and session.has_method("is_online") and session.is_online()
 
 
-## True when a parent's death severs its subtree now: the visor on, alone, in the free arena.
+func _world_mode_no_sever() -> bool:
+	var fmap := FolderMap.of(self)
+	if fmap != null and fmap.running:
+		return true
+	var tshift := ThemeShift.of(self)
+	if tshift != null and tshift.running:
+		return true
+	var keys := KeybindGunplay.of(self)
+	if keys != null and keys.running:
+		return true
+	return false
+
+
+## True when a parent's death severs its subtree now: the visor on, alone, in the free arena (and W1 Process Hunt).
 func severs_now() -> bool:
 	return _severs_now()
 
 
 func _severs_now() -> bool:
-	return on and _stage() == null and not _online()
+	return on and _stage() == null and not _online() and not _world_mode_no_sever()
 
 
 # --- Its numbers (the demo layer). ---
@@ -712,14 +750,24 @@ func _draw_world() -> void:
 	var deepest := 1
 	for id in tree.nodes:
 		deepest = maxi(deepest, tree.depth(id))
-	for e in edges():
+	var current_edges := edges()
+	var focus_set := _focus_lineage(current_edges)
+	var dim_others := not focus_set.is_empty() and current_edges.size() >= 12
+	for e in current_edges:
 		var id: int = e["child"]
 		var n: ProcTree.ProcNode = tree.node(id)
 		var depth := tree.depth(id)
 		var width := TRUNK_W if n.kind == ProcTree.Kind.HIDDEN else (JOB_W if n.kind == ProcTree.Kind.JOB else DAEMON_W * (1.3 if n.elite else 1.0))
 		var heat := clampf(n.cpu / 100.0, 0.0, 1.0) if n.kind == ProcTree.Kind.DAEMON else 0.2
 		var flash := _flash_of(id)
-		lines.append({"a": place(id), "b": place(n.parent), "heat": heat, "width": width, "grown": clampf((_clock - n.born_s) / FORK_S, 0.0, 1.0), "phase": fposmod(float(id) * 0.6180339, 1.0), "burn": e["burn"], "bright": 1.0 + 1.5 * flash, "depth": float(depth) / float(deepest), "lift": 0.0})
+		var bright := 1.0 + 1.5 * flash
+		if dim_others and float(e["burn"]) <= 0.0:
+			if focus_set.has(id):
+				bright *= 1.35
+				width *= 1.2
+			else:
+				bright *= 0.35
+		lines.append({"a": place(id), "b": place(n.parent), "heat": heat, "width": width, "grown": clampf((_clock - n.born_s) / FORK_S, 0.0, 1.0), "phase": fposmod(float(id) * 0.6180339, 1.0), "burn": e["burn"], "bright": bright, "depth": float(depth) / float(deepest), "lift": 0.0})
 	most_lines = maxi(most_lines, lines.size())
 	for id in tree.nodes:
 		var n: ProcTree.ProcNode = tree.node(id)
@@ -814,15 +862,19 @@ static func _thread_drone(body: Node) -> bool:
 	return body.has_meta(&"proc") and str(body.get_meta(&"proc")).contains("/")
 
 
-## The node a thread drone hangs from: its process's (its nest's), or -1 while that has none yet.
+## The node a thread drone hangs from: its process's (its nest's), or a ring for its parent process while its nest is
+## down/respawning, or -1 if its process is no longer in the hunt table.
 func _thread_parent(body: Node) -> int:
 	var hunt := _hunt()
 	if hunt == null:
 		return -1
-	var nest = hunt.enemy_for_pid(int(body.get_meta(&"proc_pid", 0)))
-	if nest == null or nest == body or not is_instance_valid(nest):
-		return -1
-	return int(_by_body.get(nest.get_instance_id(), -1))
+	var pid := int(body.get_meta(&"proc_pid", 0))
+	var nest = hunt.enemy_for_pid(pid)
+	if nest != null and nest != body and is_instance_valid(nest) and (nest.is_alive() or nest.climbing()):
+		return int(_by_body.get(nest.get_instance_id(), -1))
+	if not hunt.row(pid).is_empty():
+		return _hunt_parent(pid, hunt, 0)
+	return -1
 
 
 ## The tree node a hunt's process `pid` hangs from: its parent's enemy where one stands, the session's holder (redacted),
@@ -912,3 +964,104 @@ func _sync_hunt() -> void:
 			var n: ProcTree.ProcNode = tree.node(id)
 			var mid := sum / float(count)
 			n.at = Vector3(mid.x, minf(mid.y + JOB_LIFT_M * 0.7, _center().y + HIDDEN_LIFT_M - 1.5), mid.z)
+
+
+# --- Focus-weighted anti-clutter & sever audio (W1-W4 polish). ---
+
+## Ancestor chain and descendant subtree of the live daemon nearest the crosshair, for dense trees.
+func _focus_lineage(current_edges: Array) -> Dictionary:
+	var out := {}
+	if current_edges.size() < 12 or not is_inside_tree():
+		return out
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return out
+	var origin := cam.global_position
+	var fwd := -cam.global_basis.z
+	var focus := -1
+	var best_angle := deg_to_rad(14.0)
+	for id in tree.daemons():
+		var n: ProcTree.ProcNode = tree.node(id)
+		if n == null or n.down_s >= 0.0:
+			continue
+		var at := place(id)
+		if not at.is_finite():
+			continue
+		var v := at - origin
+		if v.length_squared() < 0.01 or v.length() > 75.0:
+			continue
+		var ang := fwd.angle_to(v)
+		if ang < best_angle:
+			best_angle = ang
+			focus = id
+	if focus < 0:
+		return out
+	# Ancestors up to root.
+	var up := focus
+	var guard := 0
+	while up != -1 and guard < 64:
+		out[up] = true
+		var n: ProcTree.ProcNode = tree.node(up)
+		up = n.parent if n != null else -1
+		guard += 1
+	# Descendants below focus.
+	var queue: Array = [focus]
+	while not queue.is_empty():
+		var cur: int = queue.pop_front()
+		for c in tree.children_of(cur):
+			if not out.has(c):
+				out[c] = true
+				queue.append(c)
+	return out
+
+
+func _play_sever(kind: String) -> void:
+	if _sfx_pool.is_empty() or not is_inside_tree():
+		return
+	var pick: AudioStreamPlayer = null
+	for p in _sfx_pool:
+		if is_instance_valid(p) and p.is_inside_tree() and not p.playing:
+			pick = p
+			break
+	if pick == null:
+		_sfx_next = (_sfx_next + 1) % _sfx_pool.size()
+		pick = _sfx_pool[_sfx_next]
+	if pick == null or not is_instance_valid(pick) or not pick.is_inside_tree():
+		return
+	pick.stream = _sever_sound(kind)
+	pick.play()
+
+
+static func _sever_sound(kind: String) -> AudioStreamWAV:
+	if _sever_wavs.has(kind):
+		return _sever_wavs[kind]
+	var rate := 22050
+	var seconds := 0.36 if kind == "fuse" else 0.22
+	var count := int(seconds * rate)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("visor:" + kind)
+	var ph := 0.0
+	for i in count:
+		var s := float(i) / rate
+		var u := s / seconds
+		var edge := smoothstep(0.0, 0.004, s) * smoothstep(0.0, 0.012, seconds - s)
+		var v := 0.0
+		if kind == "fuse":
+			var f := lerpf(920.0, 260.0, u)
+			ph = fmod(ph + TAU * f / rate, TAU)
+			var crackle := rng.randf_range(-1.0, 1.0) * (0.28 + 0.18 * sin(s * 95.0))
+			v = (sin(ph) * 0.26 + crackle) * exp(-u * 1.8)
+		else:
+			var f := lerpf(420.0, 72.0, pow(u, 0.55))
+			ph = fmod(ph + TAU * f / rate, TAU)
+			v = (sin(ph) * 0.45 + rng.randf_range(-1.0, 1.0) * 0.35 * exp(-s * 34.0)) * exp(-u * 3.0)
+		data.encode_s16(i * 2, int(clampf(v * edge * 0.72, -1.0, 1.0) * 32767.0))
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.stereo = false
+	stream.data = data
+	_sever_wavs[kind] = stream
+	return stream

@@ -43,9 +43,9 @@ void vertex() {
 void fragment() {
 	if (wall) {
 		// A bright foot fading up, with lines climbing it.
-		float foot = pow(1.0 - up, 2.5);
+		float foot = pow(max(1.0 - up, 0.0), 2.5);
 		float lines = smoothstep(0.7, 1.0, fract(up * wall_lines - radius_m * 0.6));
-		float risen = smoothstep(1.0, wall_in_m, radius_m);
+		float risen = smoothstep(1.0, max(wall_in_m, 1.001), radius_m);
 		ALBEDO = (front_color.rgb * foot * wall_energy + color.rgb * lines * foot * 0.8 * wall_energy) * strength * risen;
 	} else {
 		// Metres from the centre on the floor, from the square's own UV.

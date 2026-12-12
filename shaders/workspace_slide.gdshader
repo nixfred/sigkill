@@ -15,7 +15,7 @@ void fragment() {
 	if (x >= 0.0) {
 		vec3 c = texture(screen_texture, vec2(x, uv.y)).rgb;
 		float edge = 1.0 - smoothstep(0.0, 0.006, x);
-		COLOR = vec4(mix(c, seam.rgb * 1.6, edge * off * 2.0), 1.0);
+		COLOR = vec4(mix(c, seam.rgb * 1.6, clamp(edge * off * 2.0, 0.0, 1.0)), 1.0);
 	} else {
 		vec2 g = fract(uv * vec2(32.0, 18.0));
 		float grid = step(g.x, 0.03) + step(g.y, 0.05);

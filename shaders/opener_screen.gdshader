@@ -40,7 +40,11 @@ void fragment() {
 		rgb += halo / 12.0 * glow;
 	}
 	if (scanline_dark > 0.0) {
-		rgb *= 1.0 - scanline_dark * (0.5 + 0.5 * cos(FRAGCOORD.y / max(scanline_px * k, 1.0) * TAU));
+		float pitch = max(round(scanline_px * k), 2.0);
+		float phase = fract((FRAGCOORD.y - 0.5) / pitch);
+		float line = sin(phase * PI);
+		float comp = 1.0 / max(1.0 - 0.5 * scanline_dark, 0.5);
+		rgb *= (1.0 - scanline_dark * line) * comp;
 	}
 	vec2 from_mid = SCREEN_UV - 0.5;
 	float edge = dot(from_mid, from_mid) * 2.0;

@@ -83,6 +83,9 @@ var _jag_left := 0.0
 var _spilled := 0
 var _fired := 0
 var _packets := 0
+## Reusable ribbon scratch buffers: zero per-frame array allocations inside _ribbon().
+var _pts_buf := PackedVector3Array()
+var _marks_buf := PackedFloat32Array()
 
 
 func _init() -> void:
@@ -126,12 +129,17 @@ func _ready() -> void:
 	_crackle = AudioStreamPlayer3D.new()
 	_crackle.name = "Crackle"
 	_crackle.stream = Sfx.pipe_crackle()
-	_crackle.bus = SettingsApply.EFFECTS
+	_crackle.bus = SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
 	_crackle.volume_db = linear_to_db(CRACKLE_GAIN)
 	_crackle.unit_size = CRACKLE_UNIT
 	_crackle.top_level = true
 	add_child(_crackle)
 	_ribbons.visible = false
+
+
+func _exit_tree() -> void:
+	if _crackle != null and is_instance_valid(_crackle):
+		_crackle.stop()
 
 
 ## A chain: the stream leaves `from` (world space) and reaches each of `points` in order; the first
@@ -242,6 +250,8 @@ func _draw() -> void:
 	var shown := 0
 	for i in _points.size() - 1:
 		var grow := clampf((_age - float(i) * LINK_DELAY_S) / LINK_DELAY_S, 0.0, 1.0)
+		if i == 0 and _age >= 0.0:
+			grow = maxf(grow, 0.15)  # eliminate 1-frame visual delay on initial fire() while preserving lit() == 0
 		if grow <= 0.0:
 			break
 		if not began:
@@ -282,22 +292,26 @@ func _ribbon(a: Vector3, b: Vector3, grow: float, stray: float, width: float, we
 	var kinks := clampi(ceili(length / KINK_M), 2, KINKS_LAST)
 	var bow := minf(length * BOW, BOW_LAST_M)
 	var last := ceili(grow * kinks)
-	var pts := PackedVector3Array()
-	for k in last + 1:
+	var count := last + 1
+	if _pts_buf.size() < count:
+		_pts_buf.resize(count)
+	for k in count:
 		var u := minf(float(k) / kinks, grow)
 		var taper := sin(PI * float(k) / kinks)
 		var off := (side * _rng.randf_range(-1.0, 1.0) + lift * _rng.randf_range(-1.0, 1.0)) * stray * taper
-		pts.append(a + span * u + lift * (bow * sin(PI * u)) + (off if k < kinks else Vector3.ZERO))
+		_pts_buf[k] = a + span * u + lift * (bow * sin(PI * u)) + (off if k < kinks else Vector3.ZERO)
 	var along := 0.0
 	var color := Color(_strength, weight, 0.0)
-	var marks := PackedFloat32Array([0.0])
-	for k in pts.size() - 1:
-		var p0 := pts[k]
-		var p1 := pts[k + 1]
+	if _marks_buf.size() < count:
+		_marks_buf.resize(count)
+	_marks_buf[0] = 0.0
+	for k in count - 1:
+		var p0 := _pts_buf[k]
+		var p1 := _pts_buf[k + 1]
 		var v1 := along + p1.distance_to(p0)
 		_quad(p0, p1, _facing(p0, p1 - p0, eye) * _width_at(p0, width, eye) * 0.5, _facing(p1, p1 - p0, eye) * _width_at(p1, width, eye) * 0.5, along, v1, color)
 		along = v1
-		marks.append(along)
+		_marks_buf[k + 1] = along
 	if weight < 1.0:
 		return
 	# The packets: bars across the main arc, a PACKET_M apart, flowing on from source to sink.
@@ -305,11 +319,11 @@ func _ribbon(a: Vector3, b: Vector3, grow: float, stray: float, width: float, we
 	var s := fposmod(_clock * PACKET_SPEED, PACKET_M)
 	var seg := 0
 	while s < along:
-		while seg < marks.size() - 2 and marks[seg + 1] < s:
+		while seg < count - 2 and _marks_buf[seg + 1] < s:
 			seg += 1
-		var p0 := pts[seg]
-		var p1 := pts[seg + 1]
-		var t := (s - marks[seg]) / maxf(marks[seg + 1] - marks[seg], 0.0001)
+		var p0 := _pts_buf[seg]
+		var p1 := _pts_buf[seg + 1]
+		var t := (s - _marks_buf[seg]) / maxf(_marks_buf[seg + 1] - _marks_buf[seg], 0.0001)
 		var at := p0.lerp(p1, t)
 		var on := (p1 - p0).normalized() * PACKET_LONG_M * 0.5
 		var across := _facing(at, p1 - p0, eye) * _width_at(at, width, eye) * PACKET_ACROSS * 0.5
@@ -344,7 +358,11 @@ static func _facing(at: Vector3, way: Vector3, eye: Vector3) -> Vector3:
 	var to_eye := (eye - at) if eye.is_finite() else Vector3.UP
 	var across := way.cross(to_eye)
 	if across.length_squared() < 0.000001:
-		across = way.cross(Vector3.RIGHT)
+		var unit := way.normalized() if way.length_squared() > 0.000001 else Vector3.FORWARD
+		var ref := Vector3.UP if absf(unit.y) < 0.9 else Vector3.RIGHT
+		across = way.cross(ref)
+		if across.length_squared() < 0.000001:
+			across = way.cross(Vector3.BACK)
 	return across.normalized()
 
 

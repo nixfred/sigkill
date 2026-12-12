@@ -83,7 +83,7 @@ void fragment() {
 			}
 		}
 	}
-	float crack = 1.0 - smoothstep(0.0, crack_width, sqrt(d2) - sqrt(d1));
+	float crack = 1.0 - smoothstep(0.0, max(crack_width, 0.0001), sqrt(max(d2, 0.0)) - sqrt(max(d1, 0.0)));
 	float h = hash3(cell);
 	float h2 = hash3(cell + vec3(17.0, 3.0, 9.0));
 	// The front: the frost has taken the body up to its coverage, ragged by the cells.
@@ -94,8 +94,8 @@ void fragment() {
 	}
 	vec3 n = normalize(NORMAL + (vec3(h, h2, hash3(cell + 5.0)) - 0.5) * 0.7);
 	NORMAL = n;
-	float facing = abs(dot(n, normalize(VIEW)));
-	float rim = pow(1.0 - facing, rim_power);
+	float facing = clamp(abs(dot(n, normalize(VIEW))), 0.0, 1.0);
+	float rim = pow(max(1.0 - facing, 0.0), rim_power);
 	float sealed = 0.8 + 0.2 * frozen;
 	ALBEDO = mix(frost.rgb * 0.5, glint.rgb, 0.12 + 0.18 * h);
 	ALPHA = clamp(mix(body_alpha, rim_alpha, rim) + crack * 0.35, 0.0, 1.0) * sealed;

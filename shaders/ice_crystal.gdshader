@@ -114,9 +114,9 @@ void fragment() {
 	METALLIC = metallic_amount;
 	ROUGHNESS = mix(roughness_amount, 0.6, lines * 0.7);
 	SPECULAR = specular_amount;
-	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), rim_power);
+	float rim = pow(max(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 0.0), rim_power);
 	vec3 ice = edge_color.rgb;
-	vec3 glow = ice * (facet_energy * pow(facet, facet_power) + edge_energy * line + rim_energy * rim);
+	vec3 glow = ice * (facet_energy * pow(max(facet, 0.0), facet_power) + edge_energy * line + rim_energy * rim);
 	glow += mix(ice, vec3(1.0), 0.3 * lines) * crack_energy * lines * (0.6 + 0.4 * crack);
 	// A hit: its seams and rim flare in its own colour, a little toward white; never the whole face, so a
 	// wall under fire never blooms into a white sheet.

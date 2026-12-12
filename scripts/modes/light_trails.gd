@@ -28,14 +28,17 @@ const RemotePlayer = preload("res://scripts/net/remote_player.gd")
 const GROUP := &"light_trail"
 ## The node under an arena that holds its walls.
 const NODE := "LightTrails"
+## Extra HDR boost on the glowing top-rail accent edge so it catches AgX bloom crisply.
+const RAIL_ENERGY_BOOST := 1.75
 
 var tuning: Tuning
 
 ## owner id -> {segments: [{a, b, age}] oldest first, anchor (INF: none), color, view,
 ## lo, hi (the footprint's bounds, x and z)}.
 var _owners := {}
-var _box: BoxMesh
+var _wall_mesh: ArrayMesh
 var _mat: StandardMaterial3D
+var _rail_mat: StandardMaterial3D
 
 
 ## The walls of `arena`, made on first use with `with_tuning`.
@@ -78,8 +81,16 @@ static func distance_xz(p: Vector3, a: Vector3, b: Vector3) -> float:
 
 func _ready() -> void:
 	add_to_group(GROUP)
-	_box = BoxMesh.new()
+	_ensure_mesh()
+
+
+func _ensure_mesh() -> void:
+	if _wall_mesh != null:
+		return
 	_mat = Palette.trail_material()
+	_rail_mat = Palette.trail_material()
+	_rail_mat.albedo_color = Color(RAIL_ENERGY_BOOST, RAIL_ENERGY_BOOST, RAIL_ENERGY_BOOST, 1.0)
+	_wall_mesh = _build_wall_mesh(_mat, _rail_mat)
 
 
 ## How far a body's middle may come to a wall's middle line before it touches it.
@@ -271,22 +282,23 @@ func _bounds(o: Dictionary) -> void:
 	o["hi"] = hi
 
 
-## Draws `id`'s segments: one box each, along the ground from its start to its end. With
-## `fading_only`, only the colours of the oldest, those in their fade, change.
+## Draws `id`'s segments: one Tron energy wall each (translucent gradient curtain + glowing
+## top-rail accent edge + floor runner), aligned smoothly across slopes. With `fading_only`,
+## only the colours of the oldest, those in their fade, change.
 func _refresh(id: int, fading_only: bool = false) -> void:
+	_ensure_mesh()
 	var o: Dictionary = _owners[id]
 	var view = o["view"]
 	if view == null or not is_instance_valid(view):
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.use_colors = true
-		mm.mesh = _box
+		mm.mesh = _wall_mesh
 		mm.instance_count = tuning.cap
 		mm.visible_instance_count = 0
 		view = MultiMeshInstance3D.new()
 		view.name = "Trail%d" % id
 		view.multimesh = mm
-		view.material_override = _mat
 		view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		view.add_to_group(GROUP)
 		add_child(view)
@@ -306,11 +318,87 @@ func _refresh(id: int, fading_only: bool = false) -> void:
 		var a: Vector3 = s["a"]
 		var b: Vector3 = s["b"]
 		var run := Vector2(b.x - a.x, b.z - a.z)
-		var base := minf(a.y, b.y)
-		var turn := Basis(Vector3.UP, atan2(-run.y, run.x))
-		var size := Basis.from_scale(Vector3(maxf(run.length(), 0.01), tuning.height_m, tuning.thickness_m))
-		var middle := Vector3((a.x + b.x) * 0.5, base + tuning.height_m * 0.5, (a.z + b.z) * 0.5)
-		multimesh.set_instance_transform(i, Transform3D(turn * size, middle))
+		var run_len := run.length()
+		var dir2 := run / run_len if run_len > 0.0001 else Vector2(1.0, 0.0)
+		var span := maxf(run_len, 0.01)
+		var right := Vector3(dir2.x * span, b.y - a.y, dir2.y * span)
+		var up := Vector3(0.0, tuning.height_m, 0.0)
+		var side := Vector3(-dir2.y, 0.0, dir2.x) * tuning.thickness_m
+		var middle := Vector3((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 + tuning.height_m * 0.5, (a.z + b.z) * 0.5)
+		multimesh.set_instance_transform(i, Transform3D(Basis(right, up, side), middle))
 		var left: float = tuning.lifetime_s - s["age"]
 		var alpha := 1.0 if tuning.fade_s <= 0.0 else clampf(left / tuning.fade_s, 0.0, 1.0)
 		multimesh.set_instance_color(i, Color(bright, alpha))
+
+
+## Unit-extent 2-surface Tron wall mesh ([-0.5, +0.5] in X/Y/Z):
+## Surface 0: translucent vertical-gradient energy curtain;
+## Surface 1: proud glowing top-rail accent edge + crisp floor track seam.
+static func _build_wall_mesh(body_mat: StandardMaterial3D, rail_mat: StandardMaterial3D) -> ArrayMesh:
+	var mesh := ArrayMesh.new()
+	var b_verts := PackedVector3Array()
+	var b_norms := PackedVector3Array()
+	var b_cols := PackedColorArray()
+	var b_idx := PackedInt32Array()
+	# Three stacked curtain bands: bright floor bleed -> sleek translucent core -> bright upper shoulder.
+	_add_band(b_verts, b_norms, b_cols, b_idx, -0.475, -0.34, 1.0, Color(0.90, 0.90, 0.90, 0.85), Color(0.58, 0.58, 0.58, 0.58))
+	_add_band(b_verts, b_norms, b_cols, b_idx, -0.34, 0.34, 1.0, Color(0.58, 0.58, 0.58, 0.58), Color(0.64, 0.64, 0.64, 0.64))
+	_add_band(b_verts, b_norms, b_cols, b_idx, 0.34, 0.445, 1.0, Color(0.64, 0.64, 0.64, 0.64), Color(0.95, 0.95, 0.95, 0.90))
+	var b_arrays := []
+	b_arrays.resize(Mesh.ARRAY_MAX)
+	b_arrays[Mesh.ARRAY_VERTEX] = b_verts
+	b_arrays[Mesh.ARRAY_NORMAL] = b_norms
+	b_arrays[Mesh.ARRAY_COLOR] = b_cols
+	b_arrays[Mesh.ARRAY_INDEX] = b_idx
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, b_arrays)
+	mesh.surface_set_material(0, body_mat)
+
+	var r_verts := PackedVector3Array()
+	var r_norms := PackedVector3Array()
+	var r_cols := PackedColorArray()
+	var r_idx := PackedInt32Array()
+	# Razor-sharp glowing top-rail cap (proud of the wall thickness so it catches every angle) + thin floor runner.
+	_add_band(r_verts, r_norms, r_cols, r_idx, 0.445, 0.505, 1.38, Color(1.0, 1.0, 1.0, 1.0), Color(1.0, 1.0, 1.0, 1.0))
+	_add_band(r_verts, r_norms, r_cols, r_idx, -0.50, -0.475, 1.20, Color(0.88, 0.88, 0.88, 0.95), Color(0.88, 0.88, 0.88, 0.95))
+	var r_arrays := []
+	r_arrays.resize(Mesh.ARRAY_MAX)
+	r_arrays[Mesh.ARRAY_VERTEX] = r_verts
+	r_arrays[Mesh.ARRAY_NORMAL] = r_norms
+	r_arrays[Mesh.ARRAY_COLOR] = r_cols
+	r_arrays[Mesh.ARRAY_INDEX] = r_idx
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, r_arrays)
+	mesh.surface_set_material(1, rail_mat)
+	return mesh
+
+
+## Appends one axis-aligned box band spanning X [-0.5, 0.5], Y [y0, y1], Z [-z_scale*0.5, +z_scale*0.5]
+## with bottom vertex color `col_lo` and top vertex color `col_hi`.
+static func _add_band(verts: PackedVector3Array, norms: PackedVector3Array, cols: PackedColorArray, idx: PackedInt32Array, y0: float, y1: float, z_scale: float, col_lo: Color, col_hi: Color) -> void:
+	var z0 := -0.5 * z_scale
+	var z1 := 0.5 * z_scale
+	var faces := [
+		[Vector3(-0.5, y1, z1), Vector3(0.5, y1, z1), Vector3(0.5, y0, z1), Vector3(-0.5, y0, z1), Vector3(0.0, 0.0, 1.0), col_hi, col_hi, col_lo, col_lo],
+		[Vector3(0.5, y1, z0), Vector3(-0.5, y1, z0), Vector3(-0.5, y0, z0), Vector3(0.5, y0, z0), Vector3(0.0, 0.0, -1.0), col_hi, col_hi, col_lo, col_lo],
+		[Vector3(0.5, y1, z1), Vector3(0.5, y1, z0), Vector3(0.5, y0, z0), Vector3(0.5, y0, z1), Vector3(1.0, 0.0, 0.0), col_hi, col_hi, col_lo, col_lo],
+		[Vector3(-0.5, y1, z0), Vector3(-0.5, y1, z1), Vector3(-0.5, y0, z1), Vector3(-0.5, y0, z0), Vector3(-1.0, 0.0, 0.0), col_hi, col_hi, col_lo, col_lo],
+		[Vector3(-0.5, y1, z0), Vector3(0.5, y1, z0), Vector3(0.5, y1, z1), Vector3(-0.5, y1, z1), Vector3(0.0, 1.0, 0.0), col_hi, col_hi, col_hi, col_hi],
+		[Vector3(-0.5, y0, z1), Vector3(0.5, y0, z1), Vector3(0.5, y0, z0), Vector3(-0.5, y0, z0), Vector3(0.0, -1.0, 0.0), col_lo, col_lo, col_lo, col_lo],
+	]
+	for f in faces:
+		var base := verts.size()
+		verts.append(f[0])
+		verts.append(f[1])
+		verts.append(f[2])
+		verts.append(f[3])
+		for _k in 4:
+			norms.append(f[4])
+		cols.append(f[5])
+		cols.append(f[6])
+		cols.append(f[7])
+		cols.append(f[8])
+		idx.append(base)
+		idx.append(base + 1)
+		idx.append(base + 2)
+		idx.append(base)
+		idx.append(base + 2)
+		idx.append(base + 3)

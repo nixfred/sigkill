@@ -32,6 +32,8 @@ signal finished
 
 const Tuning = preload("res://scripts/weapons/fork_bomb_tuning.gd")
 const Palette = preload("res://scripts/palette.gd")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 ## Every node of a chain and its rings is in this group: the tests count them.
 const GROUP := &"fork_bomb"
 ## The node under a scene's root that holds every chain there.
@@ -69,7 +71,11 @@ var scatters := {}
 var _bombs: Array = []  # {gen, index, pos, vel, fuse, mesh}
 var _mesh: SphereMesh
 var _glow: Material
+var _bounce_sfx: AudioStreamPlayer3D
+var _bounce_cd := 0.0
 var _done := false
+
+static var _sfx_streams := {}
 
 
 ## A throw's chain under `root` (the arena), started at `origin` with `velocity` (world space).
@@ -140,6 +146,18 @@ func _ready() -> void:
 	_mesh.radial_segments = 8
 	_mesh.rings = 4
 	_glow = Palette.unlit_glow(body_color, 3.0)
+	_bounce_sfx = AudioStreamPlayer3D.new()
+	_bounce_sfx.name = "BounceSfx"
+	_bounce_sfx.bus = _effects_bus()
+	_bounce_sfx.unit_size = 7.0
+	_bounce_sfx.volume_db = -6.0
+	_bounce_sfx.stream = _sfx_stream("fork_bomb_bounce")
+	add_child(_bounce_sfx)
+
+
+func _exit_tree() -> void:
+	if _bounce_sfx != null and is_instance_valid(_bounce_sfx):
+		_bounce_sfx.stop()
 
 
 ## Bomblets live right now.
@@ -166,6 +184,8 @@ func add_bomb(gen: int, index: int, pos: Vector3, vel: Vector3) -> void:
 func _physics_process(delta: float) -> void:
 	if _done:
 		return
+	if _bounce_cd > 0.0:
+		_bounce_cd -= delta
 	var space := get_world_3d().direct_space_state
 	for bomb in _bombs.duplicate():
 		if not _bombs.has(bomb):
@@ -182,6 +202,11 @@ func _physics_process(delta: float) -> void:
 			var normal: Vector3 = hit["normal"] if not (hit["normal"] as Vector3).is_zero_approx() else Vector3.UP
 			bomb["pos"] = hit["position"] + normal * 0.02
 			bomb["vel"] = (bomb["vel"] as Vector3).bounce(normal) * tuning.bounce
+			if _bounce_cd <= 0.0 and _bounce_sfx != null and _bounce_sfx.stream != null and _bounce_sfx.is_inside_tree():
+				_bounce_cd = 0.045
+				_bounce_sfx.global_position = bomb["pos"]
+				_bounce_sfx.pitch_scale = 1.0 + 0.12 * float(bomb["gen"])
+				_bounce_sfx.play()
 		else:
 			_blast(bomb, hit["position"])  # touched a player or a daemon
 			continue
@@ -277,8 +302,45 @@ func _ring(at: Vector3, gen: int) -> void:
 	get_parent().add_child(ring)
 	ring.global_position = at
 	ring.scale = Vector3.ONE * 0.3
+	var blast_stream := _sfx_stream("fork_bomb_blast", gen, true)
+	if blast_stream != null:
+		var p := AudioStreamPlayer3D.new()
+		p.stream = blast_stream
+		p.bus = _effects_bus()
+		p.unit_size = maxf(6.0, size * 2.2)
+		p.volume_db = -2.5 * float(gen)
+		p.pitch_scale = 1.0 + 0.14 * float(gen)
+		ring.add_child(p)
+		ring.tree_exiting.connect(p.stop)
+		p.play()
 	var tween := ring.create_tween()
 	tween.set_parallel(true)
 	tween.tween_property(ring, "scale", Vector3.ONE, tuning.ring_s)
 	tween.tween_property(mat, "albedo_color:a", 0.0, tuning.ring_s)
 	tween.chain().tween_callback(ring.queue_free)
+
+
+static func _effects_bus() -> StringName:
+	return SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+
+
+static func _sfx_stream(method_name: String, arg: Variant = null, has_arg: bool = false) -> AudioStreamWAV:
+	var key := "%s:%s" % [method_name, str(arg)] if has_arg else method_name
+	if _sfx_streams.has(key):
+		return _sfx_streams[key]
+	var stream: AudioStreamWAV = null
+	var sfx_cls: Script = SfxSynth
+	for info in sfx_cls.get_script_method_list():
+		if info.get("name", "") == method_name:
+			var total: int = info.get("args", []).size()
+			var req: int = total - info.get("default_args", []).size()
+			var made: Variant = null
+			if has_arg and total >= 1 and req <= 1:
+				made = sfx_cls.call(method_name, arg)
+			elif req == 0:
+				made = sfx_cls.call(method_name)
+			if made is AudioStreamWAV:
+				stream = made
+			break
+	_sfx_streams[key] = stream
+	return stream

@@ -23,7 +23,7 @@ void vertex() {
 void fragment() {
 	float u = data.x + data.y * along;
 	float run = fract(u * pulses - TIME * speed + data.w);
-	float pulse = pow(run, 10.0) * 1.6;
+	float pulse = pow(max(run, 0.0), 10.0) * 1.6;
 	// It fades in from the zombie and out into the parent's anchor.
 	float ends = smoothstep(0.0, 0.05, u) * (1.0 - smoothstep(0.95, 1.0, u));
 	ALBEDO = color * energy * data.z * (0.35 + pulse) * ends;

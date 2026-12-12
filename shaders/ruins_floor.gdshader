@@ -65,33 +65,39 @@ void fragment() {
 	vec3 albedo = base_color.rgb;
 	float rough = 0.38;
 	vec3 glow = vec3(0.0);
+	// Hoist continuous world XZ derivative outside dynamic branches for seam-free AA and rain rings.
+	float p_fw = max(length(fwidth(world_pos.xz)), 0.00001);
 	if (world_normal.y > 0.5) {
 		vec2 p = world_pos.xz;
 		vec2 plate = p / plate_m;
 		ivec2 pc = ivec2(floor(plate));
 		float tone = 0.7 + 0.6 * ruins_hash(pc.x, pc.y, 1);
 		vec2 pf = abs(fract(plate) - 0.5);
-		float seam = ruins_line(0.5 - max(pf.x, pf.y), 0.03);
+		float seam = ruins_line_fw(0.5 - max(pf.x, pf.y), 0.03, p_fw / plate_m);
 		albedo *= tone * (1.0 - 0.6 * seam);
 		rough = mix(rough, 1.0, seam);
 		// The cells' edges: the old grid's strip, cut where a slab broke.
 		vec2 cell = (p - grid_offset) / cell_m;
 		vec2 cf = abs(fract(cell) - 0.5);
 		float edge_d = (0.5 - max(cf.x, cf.y)) * cell_m;
-		float grid = ruins_line(edge_d, 0.045);
-		float minor = ruins_line((0.5 - max(abs(fract(cell * 4.0) - 0.5).x, abs(fract(cell * 4.0) - 0.5).y)) * cell_m * 0.25, 0.015);
+		float grid = ruins_line_fw(edge_d, 0.045, p_fw);
+		vec2 mcf = abs(fract(cell * 4.0) - 0.5);
+		float minor = ruins_line_fw((0.5 - max(mcf.x, mcf.y)) * cell_m * 0.25, 0.015, p_fw);
 		vec3 gc = grid_tron.rgb * (w3.x * grid_energy.x) + grid_cyber.rgb * (w3.y * grid_energy.y) + grid_matrix.rgb * (w3.z * grid_energy.z);
 		float broken = step(0.25 + damage * 0.5, ruins_noise(p * 0.9));
 		glow += gc * (grid * broken + minor * 0.06);
 		// Tron: a pulse running out over the grid from the middle.
-		float r = length(p - pulse_from);
-		float front = mod(arena_clock * 9.0, 90.0);
-		glow += grid_tron.rgb * (grid + minor * 0.5) * exp(-pow((r - front) / 1.2, 2.0)) * 3.0 * w3.x;
+		if (w3.x > 0.001) {
+			float r = length(p - pulse_from);
+			float front = mod(arena_clock * 9.0, 90.0);
+			float pulse_d = (r - front) / 1.2;
+			glow += grid_tron.rgb * (grid + minor * 0.5) * exp(-(pulse_d * pulse_d)) * 3.0 * w3.x;
+		}
 		// Cracks, glowing from below, as wide and as many as the damage.
 		float cd = ruins_crack(p / 0.9 + vec2(13.1, 7.7));
 		float big = ruins_crack(p / 3.1 + vec2(3.3, 1.1));
-		float lines = ruins_line(cd, 0.06 * damage) * step(0.35, ruins_noise(p * 0.35 + 4.0)) * damage;
-		lines = max(lines, ruins_line(big, 0.05 + 0.08 * damage) * smoothstep(0.15, 0.5, damage));
+		float lines = ruins_line_fw(cd, 0.06 * damage, p_fw / 0.9) * step(0.35, ruins_noise(p * 0.35 + 4.0)) * damage;
+		lines = max(lines, ruins_line_fw(big, 0.05 + 0.08 * damage, p_fw / 3.1) * smoothstep(0.15, 0.5, damage));
 		vec3 cc = crack_tron.rgb * (w3.x * crack_energy.x) + crack_cyber.rgb * (w3.y * crack_energy.y) + crack_matrix.rgb * (w3.z * crack_energy.z);
 		float breathe = 0.75 + 0.25 * sin(arena_clock * 1.7 + p.x * 0.3 + p.y * 0.2);
 		glow += cc * lines * breathe;
@@ -104,13 +110,27 @@ void fragment() {
 		if ((rims & 4) != 0) { rim = max(rim, exp(-(0.5 - lc.y) * cell_m / 0.25)); }
 		if ((rims & 8) != 0) { rim = max(rim, exp(-(0.5 + lc.x) * cell_m / 0.25)); }
 		glow += cc * rim * 1.2;
-		// Cyberpunk: puddles holding the light, rain rings in them.
+		// Cyberpunk: puddles holding the light, seam-free 3x3 cellular rain rings in them.
 		if (w3.y > 0.01) {
 			float wet = smoothstep(0.52, 0.6, ruins_fbm(p * 0.22 + 11.0));
-			ivec2 dc = ivec2(floor(p / 0.7));
-			vec2 dp = fract(p / 0.7) - 0.5;
-			float age = fract(arena_clock * 0.9 + ruins_hash(dc.x, dc.y, 31));
-			float ring = ruins_line(abs(length(dp) - age * 0.45), 0.02) * (1.0 - age) * step(0.6, ruins_hash(dc.x, dc.y, 32));
+			vec2 drop_uv = p / 0.7;
+			ivec2 base_c = ivec2(floor(drop_uv));
+			vec2 base_f = fract(drop_uv);
+			float rw = max(0.025, (p_fw / 0.7) * 1.5);
+			float ring = 0.0;
+			for (int oy = -1; oy <= 1; oy++) {
+				for (int ox = -1; ox <= 1; ox++) {
+					ivec2 nc = base_c + ivec2(ox, oy);
+					if (ruins_hash(nc.x, nc.y, 32) <= 0.6) {
+						continue;
+					}
+					vec2 center = vec2(float(ox), float(oy)) + vec2(ruins_hash(nc.x, nc.y, 33), ruins_hash(nc.x, nc.y, 34)) * 0.7 + 0.15;
+					float age = fract(arena_clock * 0.9 + ruins_hash(nc.x, nc.y, 31));
+					float dist = length(base_f - center);
+					float r_hit = (1.0 - smoothstep(rw * 0.5, rw * 1.5, abs(dist - age * 0.45))) * (1.0 - age) * (1.0 - smoothstep(0.42, 0.52, dist));
+					ring = max(ring, r_hit);
+				}
+			}
 			rough = mix(rough, 0.02, wet * w3.y);
 			albedo *= mix(1.0, 0.55, wet * w3.y);
 			// The signs' neon held in the water: magenta here, amber there, smeared along the puddle.

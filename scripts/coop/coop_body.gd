@@ -84,6 +84,23 @@ void fragment() {
 	ALPHA = clamp(glow, 0.0, 1.0);
 }
 """
+const BEACON_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_add, cull_back, depth_draw_never, shadows_disabled;
+uniform vec4 tint : source_color = vec4(1.0, 0.2, 0.3, 1.0);
+uniform float fade = 1.0;
+varying vec3 q;
+void vertex() { q = VERTEX; }
+void fragment() {
+	float h = clamp(q.y / 14.0 + 0.5, 0.0, 1.0);
+	float v_fade = smoothstep(0.0, 0.08, h) * pow(1.0 - h, 1.7);
+	float fres = pow(1.0 - abs(dot(normalize(NORMAL), normalize(VIEW))), 2.2);
+	float scan = 0.72 + 0.28 * sin(h * 44.0 - TIME * 6.0);
+	float a = v_fade * (0.06 + 0.72 * fres) * scan * fade;
+	ALBEDO = tint.rgb * a * 1.1;
+	ALPHA = clamp(a, 0.0, 0.65);
+}
+"""
 ## The curtain's height, metres.
 const CURTAIN_H := 0.5
 ## The revive ring's radius (the mode's reach).
@@ -92,9 +109,11 @@ const RING_R := 2.4
 var seat := 1
 var hue := Color(0.1, 0.83, 0.77)
 var hue_hi := Color(0.49, 1.0, 0.81)
-## Set by the mode every frame: 0 standing to 1 down; the revive's progress (0 to 1); the player it belongs to.
+## Set by the mode every frame: 0 standing to 1 down; the revive's progress (0 to 1); health share (0 to 1); partner distance; the player it belongs to.
 var slump := 0.0
 var revive := 0.0
+var health_share := 1.0
+var partner_dist := 99.0
 var player: Node3D = null
 
 var _armor: StandardMaterial3D
@@ -102,12 +121,13 @@ var _light: StandardMaterial3D
 var _light_hi: StandardMaterial3D
 var _ring_mat: ShaderMaterial
 var _band_mat: ShaderMaterial
-var _beacon_mat: StandardMaterial3D
+var _beacon_mat: ShaderMaterial
 var _rig: Node3D
 var _torso: Node3D
 var _head: Node3D
 var _halo: Node3D
 var _arms: Node3D
+var _muzzle_light: OmniLight3D
 var _legs: Array[Node3D] = []
 var _tails: Array[Node3D] = []
 var _tip: MeshInstance3D
@@ -118,6 +138,7 @@ var _tag: Label3D
 var _down_tag: Label3D
 var _phase := 0.0
 var _clock := 0.0
+var _muzzle_t := 0.0
 
 
 func _ready() -> void:
@@ -276,6 +297,13 @@ func _build() -> void:
 	_box(_arms, Vector3(0.08, 0.1, 0.72), Vector3(0.06, -0.04, -0.46), _armor)
 	_box(_arms, Vector3(0.015, 0.015, 0.7), Vector3(0.06, 0.015, -0.46), _light_hi)
 	_box(_arms, Vector3(0.03, 0.03, 0.03), Vector3(0.06, -0.04, -0.83), _light_hi)
+	_muzzle_light = OmniLight3D.new()
+	_muzzle_light.light_color = hue_hi
+	_muzzle_light.light_energy = 0.0
+	_muzzle_light.omni_range = 3.6
+	_muzzle_light.shadow_enabled = false
+	_muzzle_light.position = Vector3(0.06, -0.04, -0.92)
+	_arms.add_child(_muzzle_light)
 	# Legs, swung from the hips.
 	for side in [-1.0, 1.0]:
 		var leg := Node3D.new()
@@ -372,21 +400,23 @@ func _build_down() -> void:
 	_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_fill.position = Vector3(0, FEET + 0.03, 0)
 	add_child(_fill)
-	_beacon_mat = StandardMaterial3D.new()
-	_beacon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_beacon_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_beacon_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	_beacon_mat.no_depth_test = true
-	_beacon_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_beacon_mat.albedo_color = Color(1.0, 0.2, 0.3, 0.35)
+	var beacon_shader := Shader.new()
+	beacon_shader.code = BEACON_SHADER
+	_beacon_mat = ShaderMaterial.new()
+	_beacon_mat.shader = beacon_shader
+	_beacon_mat.set_shader_parameter("tint", Color(1.0, 0.2, 0.3, 1.0))
+	_beacon_mat.set_shader_parameter("fade", 1.0)
 	_beacon = MeshInstance3D.new()
 	var col := CylinderMesh.new()
-	col.top_radius = 0.06
-	col.bottom_radius = 0.22
+	col.top_radius = 0.08
+	col.bottom_radius = 0.26
 	col.height = 14.0
-	col.radial_segments = 12
+	col.radial_segments = 16
+	col.cap_top = false
+	col.cap_bottom = false
 	_beacon.mesh = col
 	_beacon.material_override = _beacon_mat
+	_beacon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_beacon.position = Vector3(0, FEET + 7.0, 0)
 	add_child(_beacon)
 	_down_tag = Label3D.new()
@@ -405,8 +435,14 @@ func _build_down() -> void:
 		n.visible = false
 
 
+## Brief rifle recoil kick and muzzle flash visible to the partner when this player fires.
+func on_shot(_hit: bool = false) -> void:
+	_muzzle_t = 1.0
+
+
 func _process(delta: float) -> void:
 	_clock += delta
+	_muzzle_t = maxf(_muzzle_t - delta * 11.0, 0.0)
 	var speed := 0.0
 	var pitch := 0.0
 	if player != null and is_instance_valid(player):
@@ -421,29 +457,45 @@ func _process(delta: float) -> void:
 		_legs[1].rotation.x = -swing
 	for i in _tails.size():
 		_tails[i].rotation.x = 0.25 + run * 0.7 + sin(_phase * 2.0 + i) * 0.12 * (0.3 + run)
-	# The aim: head and arms pitched with the view (the body turns with the player).
+	# The aim: head and arms pitched with the view (the body turns with the player), with shot recoil kick.
 	_head.rotation.x = pitch * 0.6
-	_arms.rotation.x = pitch
+	_arms.rotation.x = pitch + _muzzle_t * 0.09
+	_arms.position.z = _muzzle_t * 0.07
+	if _muzzle_light != null:
+		_muzzle_light.light_energy = _muzzle_t * 4.2 * (1.0 - slump)
 	if _halo != null:
 		_halo.rotation.z = _clock * 0.9
 	if _tip != null:
 		_tip.visible = fmod(_clock, 1.1) < 0.5
-	# Down: to the knees and over, the ring and beacon up.
+	# Down: to the knees and over, the ring and hollow edge-lit beacon up (fading clear as the reviver approaches).
 	var s := slump
 	_rig.rotation.x = -1.15 * s
 	_rig.position = Vector3(0, -0.55 * s, 0.15 * s)
-	_arms.rotation.x = lerpf(pitch, 0.9, s)
+	_arms.rotation.x = lerpf(_arms.rotation.x, 0.9, s)
 	if _legs.size() == 2:
 		for leg in _legs:
 			leg.rotation.x = lerpf(leg.rotation.x, 1.3, s)
 	var downed := s > 0.05
-	for n in [_ring, _fill, _beacon, _down_tag]:
-		n.visible = downed
+	var beacon_fade := smoothstep(2.6, 5.5, partner_dist) if downed else 0.0
+	_ring.visible = downed
+	_fill.visible = downed
+	_down_tag.visible = downed
+	_beacon.visible = downed and beacon_fade > 0.02
 	_tag.visible = not downed
-	if downed:
+	if not downed:
+		var low := health_share <= 0.35
+		if low:
+			var warn := 0.5 + 0.5 * sin(_clock * 8.0)
+			_tag.text = "p%d %s  %d%%" % [seat, CoopScreen.PROMPT[seat], int(ceil(health_share * 100.0))]
+			_tag.modulate = Color(1.0, 0.3, 0.35).lerp(Color(1.0, 0.72, 0.2), warn)
+		else:
+			_tag.text = "p%d %s" % [seat, CoopScreen.PROMPT[seat]]
+			_tag.modulate = Color(hue_hi, 0.9)
+	else:
 		var pulse := 0.6 + 0.4 * sin(_clock * 6.0)
 		_ring_mat.set_shader_parameter("progress", clampf(revive, 0.0, 1.0))
 		_band_mat.set_shader_parameter("progress", clampf(revive, 0.0, 1.0))
-		_beacon_mat.albedo_color = Color(Color(1.0, 0.2, 0.3).lerp(hue, revive), 0.22 + 0.18 * pulse)
+		_beacon_mat.set_shader_parameter("tint", Color(Color(1.0, 0.2, 0.3).lerp(hue, revive), 1.0))
+		_beacon_mat.set_shader_parameter("fade", beacon_fade * (0.7 + 0.3 * pulse))
 		_down_tag.modulate = Color(1.0, 0.45, 0.5).lerp(hue_hi, revive)
 		_down_tag.text = "[%d]+  Stopped" % seat if revive <= 0.0 else "fg %%%d" % seat

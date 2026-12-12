@@ -98,7 +98,18 @@ static func setting_ok(text: String) -> bool:
 ## restarted}. `last_id` the newest id seen before it; `learn` true for the first answer (nothing fires, it only learns
 ## where the feed stands). Not ok, with why, for an answer that is too big or not a list of lines.
 static func digest(body: PackedByteArray, last_id: int, learn: bool) -> Dictionary:
+	return _digest(body, last_id, learn, false)
+
+
+## Same as digest(), plus an integer array `wants` parallel to `commands` (+1/-1/0 for idempotent visor on/off; zero text).
+static func digest_with_wants(body: PackedByteArray, last_id: int, learn: bool) -> Dictionary:
+	return _digest(body, last_id, learn, true)
+
+
+static func _digest(body: PackedByteArray, last_id: int, learn: bool, with_wants: bool) -> Dictionary:
 	var out := {"ok": false, "why": "", "last_id": last_id, "commands": [], "talk": 0, "media": 0, "blocked": 0, "rows": 0, "restarted": false}
+	if with_wants:
+		out["wants"] = []
 	if body.size() > BODY_LAST:
 		out["why"] = "too big"
 		return out
@@ -163,9 +174,12 @@ static func digest(body: PackedByteArray, last_id: int, learn: bool) -> Dictiona
 			said = ""
 			continue
 		var id := VoiceMatch.command_of(said)
+		var want := VoiceMatch.visor_want(said) if (with_wants and id == &"visor") else 0
 		said = ""
 		if id != &"" and (out["commands"] as Array).size() < COMMANDS_LAST:
 			(out["commands"] as Array).append(id)
+			if with_wants:
+				(out["wants"] as Array).append(want)
 	rows.clear()
 	data = null
 	return out

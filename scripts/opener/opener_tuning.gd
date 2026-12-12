@@ -184,6 +184,8 @@ func problems() -> PackedStringArray:
 		out.append("the glitch steps more than 12 times a second")
 	if take_by < 0.0 or take_by > terminal_at:
 		out.append("the data is taken after the terminal shows")
+	elif take_by > cut_at:
+		out.append("the data is taken after the screen goes black")
 	if absf(ignore_s - 3.0) > 0.25:
 		out.append("the terminal does not ignore typing for 3 seconds")
 	if in_at < hold_until + ignore_s:

@@ -79,8 +79,12 @@ const CLOCK_WRAP := 1024.0
 const DANGER_IN_M := 4.0
 const DANGER_DOWN_M := 0.8
 
+## Maximum distinct arena layouts cached statically (LRU eviction prevents unbounded growth).
+const CACHE_LAST := 8
+
 ## Builds kept for the next arena with the same blocks: layout key -> {solid, glow, holo, dressed, signs}.
 static var _kept: Dictionary = {}
+static var _kept_order: Array[String] = []
 static var _holo_mesh: ArrayMesh
 
 var _kit: ShapeKit
@@ -106,15 +110,33 @@ static var light_level := 1.0
 
 
 func _ready() -> void:
+	_hold_left = 0.0
 	var key := _layout_key()
 	var built: Dictionary = _kept.get(key, {})
 	_fresh = built.is_empty()
 	if _fresh:
 		built = _build()
-		_kept[key] = built
+		_cache_put(key, built)
+	else:
+		_kept_order.erase(key)
+		_kept_order.append(key)
 	_dressed = built["dressed"]
 	_signs = built["signs"]
 	_show(built)
+
+
+func _exit_tree() -> void:
+	_hold_left = 0.0
+
+
+static func _cache_put(key: String, built: Dictionary) -> void:
+	if _kept.has(key):
+		_kept_order.erase(key)
+	elif _kept_order.size() >= CACHE_LAST:
+		var oldest: String = _kept_order.pop_front()
+		_kept.erase(oldest)
+	_kept[key] = built
+	_kept_order.append(key)
 
 
 ## Steps the arena's shader clock (A4), once a frame at the game's pace, so SIGSTOP slows the
@@ -146,8 +168,9 @@ static func clock() -> float:
 
 
 ## The clock held still for `seconds` of game time from now (M3), every shader on it with it.
+## Passing <= 0.0 releases any active hold immediately (safe on scene transitions).
 static func hold_clock(seconds: float) -> void:
-	_hold_left = maxf(_hold_left, seconds)
+	_hold_left = 0.0 if seconds <= 0.0 else maxf(_hold_left, seconds)
 
 
 ## True while the clock is held.
@@ -270,7 +293,11 @@ func _build() -> Dictionary:
 	_props(mounts)
 	_outside(mounts)
 	_signage(mounts)
-	return {"solid": _merge(SOLID), "glow": _merge(GLOW), "holo": _holo_multimesh(), "dressed": _dressed, "signs": _signs, "lamps": _lamps}
+	var out := {"solid": _merge(SOLID), "glow": _merge(GLOW), "holo": _holo_multimesh(), "dressed": _dressed, "signs": _signs, "lamps": _lamps}
+	# Release baked ShapeKit SurfaceTool buffers and temporary hologram list after committing ArrayMeshes.
+	_kit = null
+	_holo.clear()
+	return out
 
 
 func _merge(ids: Array) -> ArrayMesh:

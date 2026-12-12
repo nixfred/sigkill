@@ -128,6 +128,7 @@ func _box(st: SurfaceTool, xf: Transform3D, size: Vector3, seed: float) -> void:
 func _build_labels() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = maze.seed * 3 + 1
+	var font := Palette.mono_font()
 	for i in maze.walls.size():
 		if i % LABEL_EVERY != 0:
 			continue
@@ -137,6 +138,10 @@ func _build_labels() -> void:
 			text = COMPLAINTS[(i / LABEL_EVERY / 5) % COMPLAINTS.size()]
 		else:
 			text = "%s@%d.%d.%d" % [names[(i / LABEL_EVERY) % names.size()], rng.randi_range(0, 4), rng.randi_range(0, 19), rng.randi_range(0, 9)]
+		# Fit each package/complaint label strictly between adjacent corner posts so text never clips into posts.
+		var max_w := maxf(float(w["length"]) - POST_M - 0.35, 1.0)
+		var text_px := maxf(font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_FONT).x, 1.0)
+		var px_size := minf(LABEL_PIXEL, max_w / text_px)
 		# An outer wall wears its name on the face toward the floor only (+1 for a north or west wall, -1 for the others).
 		var inner := 1.0 if (int(w["side"]) == 0 or int(w["side"]) == 3) else -1.0
 		for side in [1.0, -1.0]:
@@ -144,9 +149,9 @@ func _build_labels() -> void:
 				continue
 			var label := Label3D.new()
 			label.text = text
-			label.font = Palette.mono_font()
+			label.font = font
 			label.font_size = LABEL_FONT
-			label.pixel_size = LABEL_PIXEL
+			label.pixel_size = px_size
 			label.outline_size = 0
 			label.modulate = Color(0.85, 1.6, 0.35)
 			label.double_sided = false
@@ -253,8 +258,9 @@ func _build_pits() -> void:
 		var label := Label3D.new()
 		label.text = "%s/node_modules\nv  deeper  v" % names[i % names.size()]
 		label.font = Palette.mono_font()
-		label.font_size = 64
-		label.pixel_size = 0.009
+		label.font_size = 56
+		var pit_max_w := maxf(RuinsLayout.CELL_M - NodeMaze.WALL_T - 0.9, 1.5)
+		label.pixel_size = minf(0.008, pit_max_w / _widest_px(label.font, label.text, label.font_size))
 		label.outline_size = 12
 		label.outline_modulate = Color(0, 0, 0, 0.9)
 		label.modulate = Color(1.0, 0.7, 0.2) * 1.6
@@ -274,19 +280,36 @@ func _build_pits() -> void:
 
 func _build_welcome() -> void:
 	var at := maze.layout.center(maze.start)
+	var font := Palette.mono_font()
 	var label := Label3D.new()
 	label.name = "Welcome"
-	label.text = "node_modules   DEPTH %d\nadded %s packages, and %d left behind" % [level, FolderTree.thousands(installed), maze.pits.size()]
-	label.font = Palette.mono_font()
-	label.font_size = 72
-	label.pixel_size = 0.012
-	label.outline_size = 14
+	label.text = "node_modules   DEPTH %d\nadded %s packages\n%d left behind" % [level, FolderTree.thousands(installed), maze.pits.size()]
+	label.font = font
+	label.font_size = 56
+	# Fit strictly inside a single narrow maze corridor with clearance on both sides so text never clips into walls.
+	var max_w := maxf(RuinsLayout.CELL_M - NodeMaze.WALL_T - 1.0, 1.8)
+	label.pixel_size = minf(0.0055, max_w / _widest_px(font, label.text, label.font_size))
+	label.outline_size = 12
 	label.outline_modulate = Color(0, 0, 0, 0.9)
 	label.modulate = Color(0.8, 1.0, 0.3) * 1.6
 	label.shaded = false
 	label.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	label.position = at + Vector3(0, NodeMaze.WALL_H - 1.2, -RuinsLayout.CELL_M * 0.5)
+	# Nudge gently toward an open corridor side of start (never into a closed north wall).
+	var open_off := Vector3.ZERO
+	for side in [0, 1, 3, 2]:
+		if maze.is_open(maze.start, side):
+			var s: Vector2i = RuinsLayout.SIDES[side]
+			open_off = Vector3(s.x, 0.0, s.y) * (RuinsLayout.CELL_M * 0.25)
+			break
+	label.position = at + open_off + Vector3(0, 3.35, 0)
 	add_child(label)
+
+
+static func _widest_px(font: Font, text: String, font_size: int) -> float:
+	var widest := 1.0
+	for line in text.split("\n"):
+		widest = maxf(widest, font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x)
+	return widest
 
 
 func _process(delta: float) -> void:

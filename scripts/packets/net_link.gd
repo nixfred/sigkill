@@ -49,6 +49,7 @@ var stale := false
 var drops := 0
 var mesh: MeshInstance3D = null
 var _next_drop := INF
+var _jitter := 0.0
 var _samples := PackedVector3Array()
 var _lengths := PackedFloat32Array()
 var _sent := {}
@@ -197,6 +198,26 @@ func unstable() -> bool:
 	return state == State.FLAKY or state == State.DROPPED
 
 
+## Pushes back a lossy link's next scheduled drop by `seconds` (e.g. while a rider is held by MITM).
+func delay_drop(seconds: float) -> void:
+	if _next_drop < INF and seconds > 0.0:
+		_next_drop += seconds
+
+
+## Keeps a lossy link steady for at least `grace_s` past `clock` (e.g. right after a MITM goes down).
+func ensure_grace(clock: float, grace_s: float) -> void:
+	if state == State.UP and loss > 0.0 and _next_drop < clock + grace_s:
+		_next_drop = clock + grace_s
+
+
+## 0..1 pre-FLAKY jitter telegraph in the final 1.5 s before a lossy link goes bad, so players can read a steady link.
+func jitter(clock: float) -> float:
+	if state != State.UP or loss <= 0.0 or _next_drop >= INF:
+		return 0.0
+	var left := _next_drop - clock
+	return clampf(1.0 - left / 1.5, 0.0, 1.0) if left < 1.5 else 0.0
+
+
 func step(delta: float, clock: float) -> void:
 	state_t += delta
 	match state:
@@ -217,6 +238,7 @@ func step(delta: float, clock: float) -> void:
 				tear_open = 0.0
 				_enter(State.SYN)
 				_schedule(clock)
+	_jitter = jitter(clock)
 	_paint()
 
 
@@ -252,6 +274,8 @@ func _paint() -> void:
 	var tear := -1.0
 	var syn := 0.0
 	match state:
+		State.UP:
+			flicker = _jitter * 0.28
 		State.FLAKY:
 			flicker = clampf(state_t / 0.25, 0.0, 1.0)
 			warn = tear_u * length_m

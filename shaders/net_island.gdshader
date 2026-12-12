@@ -39,12 +39,21 @@ float edge_distance() {
 	return d.x + d.y + d.z - smallest - largest;
 }
 
-float line_cover(float dist, float width) {
-	float fw = max(fwidth(dist), 0.00001);
-	return (1.0 - smoothstep(width * 0.5 - fw, width * 0.5 + fw, dist)) * min(1.0, width / fw);
+float line_cover_fw(float dist, float width, float fw) {
+	float safe_fw = max(fw, 0.00001);
+	return (1.0 - smoothstep(width * 0.5 - safe_fw, width * 0.5 + safe_fw, dist)) * min(1.0, width / safe_fw);
 }
 
 void fragment() {
+	// Hoist derivatives out of dynamic branches so 2x2 helper lanes stay uniform across cell/part edges.
+	float ed = edge_distance();
+	float fw_edge = max(fwidth(ed), 0.00001);
+	vec2 fw_w2 = max(fwidth(world_pos.xz * 0.5), vec2(0.00001));
+	float fw_w2_s = max(fw_w2.x, fw_w2.y);
+	vec2 fw_w8 = max(fwidth(world_pos.xz * 0.125), vec2(0.00001));
+	float vein_val = sin(world_pos.x * 1.7 + world_pos.z * 0.9 + sin(world_pos.y * 0.8 + seed) * 2.0);
+	float fw_vein = max(fwidth(vein_val), 0.00001);
+
 	vec3 base = vec3(0.012, 0.016, 0.02);
 	vec3 glow = vec3(0.0);
 	float t = TIME;
@@ -53,7 +62,7 @@ void fragment() {
 		// The deck: a grid every 2 m, finer traces in between, pulses running along the grid's lines.
 		vec2 w = world_pos.xz;
 		vec2 g = abs(fract(w / 2.0) - 0.5) * 2.0;
-		float grid = max(line_cover(1.0 - g.x, 0.035), line_cover(1.0 - g.y, 0.035));
+		float grid = max(line_cover_fw(1.0 - g.x, 0.035, fw_w2.x * 2.0), line_cover_fw(1.0 - g.y, 0.035, fw_w2.y * 2.0));
 		vec2 cellp = floor(w / 2.0);
 		float trace = 0.0;
 		float hx = hash1(cellp);
@@ -61,27 +70,27 @@ void fragment() {
 			vec2 f = fract(w / 2.0);
 			float along = hx > 0.78 ? f.x : f.y;
 			float across = hx > 0.78 ? f.y : f.x;
-			trace = line_cover(abs(across - 0.5), 0.05) * step(0.2, along) * step(along, 0.85);
-			trace += line_cover(length(f - vec2(hx > 0.78 ? 0.85 : 0.5, hx > 0.78 ? 0.5 : 0.85)) - 0.06, 0.04);
+			float fw_across = hx > 0.78 ? fw_w2.y : fw_w2.x;
+			trace = line_cover_fw(abs(across - 0.5), 0.05, fw_across) * step(0.2, along) * step(along, 0.85);
+			trace += line_cover_fw(length(f - vec2(hx > 0.78 ? 0.85 : 0.5, hx > 0.78 ? 0.5 : 0.85)) - 0.06, 0.04, fw_w2_s);
 		}
 		float pulse_x = smoothstep(0.92, 1.0, fract(w.x * 0.05 - t * 0.6 + seed));
 		float pulse_z = smoothstep(0.92, 1.0, fract(w.y * 0.05 + t * 0.45 + seed * 1.3));
-		float rim = line_cover(edge_distance(), 0.16);
+		float rim = line_cover_fw(ed, 0.16, fw_edge);
 		glow = accent.rgb * (grid * (0.45 + 2.4 * max(pulse_x * g.y, pulse_z * g.x)) + trace * 0.9 + rim * 3.2) * energy;
 		base = vec3(0.01, 0.014, 0.018);
 	} else if (p == 1) {
 		// The underside: crystal facets lit by veins, the light dripping down off it.
 		float h = -local_pos.y / max(box.y, 0.001);
-		float vein = sin(world_pos.x * 1.7 + world_pos.z * 0.9 + sin(world_pos.y * 0.8 + seed) * 2.0);
-		vein = line_cover(abs(vein), 0.18);
+		float vein = line_cover_fw(abs(vein_val), 0.18, fw_vein);
 		float drip_col = floor(world_pos.x * 1.3 + world_pos.z * 0.7);
 		float drip = step(0.86, hash1(vec2(drip_col, 7.0))) * smoothstep(0.75, 1.0, fract(world_pos.y * 0.12 + t * (0.4 + hash1(vec2(drip_col, 3.0)))));
-		float rim = line_cover(edge_distance(), 0.1);
+		float rim = line_cover_fw(ed, 0.1, fw_edge);
 		glow = accent.rgb * (vein * (0.6 + 0.4 * h) + drip * 1.8 + rim * 1.2) * energy;
 		base = vec3(0.008, 0.01, 0.014);
 	} else if (p == 2) {
 		// A machine: neon edges, and rows of status lights on its faces, each blinking on its own beat.
-		float edge = line_cover(edge_distance(), 0.07);
+		float edge = line_cover_fw(ed, 0.07, fw_edge);
 		vec2 face = abs(local_pos.y) < box.y * 0.5 - 0.01 ? (abs(local_pos.x) > box.x * 0.5 - 0.01 ? local_pos.zy : local_pos.xy) : local_pos.xz;
 		vec2 cellp = floor(face * vec2(5.0, 4.0));
 		vec2 f = fract(face * vec2(5.0, 4.0));
@@ -98,7 +107,7 @@ void fragment() {
 		// The bus: a grid a metre to the cell's 8 m, pulses racing down its lines.
 		vec2 w = world_pos.xz / 8.0;
 		vec2 g = abs(fract(w) - 0.5) * 2.0;
-		float grid = max(line_cover(1.0 - g.x, 0.04), line_cover(1.0 - g.y, 0.04));
+		float grid = max(line_cover_fw(1.0 - g.x, 0.04, fw_w8.x * 2.0), line_cover_fw(1.0 - g.y, 0.04, fw_w8.y * 2.0));
 		vec2 lane = floor(w);
 		float rx = smoothstep(0.96, 1.0, fract(world_pos.x * 0.01 + t * (0.3 + hash1(vec2(lane.y, 1.0))) + hash1(vec2(lane.y, 9.0))));
 		float rz = smoothstep(0.96, 1.0, fract(world_pos.z * 0.01 - t * (0.25 + hash1(vec2(lane.x, 2.0))) + hash1(vec2(lane.x, 5.0))));

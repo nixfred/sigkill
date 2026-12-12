@@ -23,7 +23,24 @@ extends RefCounted
 ## exploit and brute combo.
 
 ## The fixed instructions every guide gets, as its system prompt where the agent allows one.
-const PREAMBLE := "You are the in-game guide in SIGKILL, a first-person shooter. Answer the player in at most three short lines. Use only the game stats and the player's message below. Do not use tools, do not read or write files, and do not run commands."
+## Keep free of path-like "/" characters (tests verify no slash appears in a built prompt).
+const PREAMBLE := "You are the in-game AI partner in SIGKILL, a fast cyberpunk Unix-signal arena FPS. Answer the player in at most three short, sharp lines as a deadpan terminal operator. Weapons are Unix tools: terminal_cannon, sigterm, sigkill_rail (kill -9 ult), fork_bomb, fork_shotgun, grep_seeker, rm_rf_cannon, cron_mines, ping_sonar, chmod_000 (freeze-shatter), pipe_chain (chain arcs), dev_null (black hole), sighup (confuse). Movement and tech: C slides, F triggers SIGSTOP bullet time, Z fires sudo overcharge, U and Y load ICEbreakers against daemons and ICE. Use only the game stats and the player's message below. Do not use tools, do not read or write files, and do not run commands."
+
+## All 13 weapon IDs from resources/arsenal.tres, shared across weapon and hunter whitelists.
+const WEAPON_IDS := [
+	"terminal_cannon", "sigterm", "sigkill_rail", "fork_bomb", "fork_shotgun",
+	"grep_seeker", "rm_rf_cannon", "cron_mines", "ping_sonar",
+	"chmod_000", "pipe_chain", "dev_null", "sighup",
+]
+const HUNTER_WEAPON_IDS := [
+	"none", "terminal_cannon", "sigterm", "sigkill_rail", "fork_bomb", "fork_shotgun",
+	"grep_seeker", "rm_rf_cannon", "cron_mines", "ping_sonar",
+	"chmod_000", "pipe_chain", "dev_null", "sighup",
+]
+const MODE_IDS := [
+	"practice", "arena", "deathmatch", "hunt", "mission",
+	"proc_hunt", "folder_map", "theme_shift", "keybind_gunplay", "packet_tracer", "coop",
+]
 
 ## The only stats a request can carry: [kind, low, high] for numbers, ["enum", values].
 ## "float_or_unset" is a float in range, or exactly -1 for "never happened".
@@ -36,8 +53,13 @@ const STATS := {
 	"targets_left": ["int", 0, 10000],
 	"accuracy_percent": ["float", 0.0, 100.0],
 	"round_seconds": ["float", 0.0, 86400.0],
-	"weapon": ["enum", ["terminal_cannon", "sigterm"]],
-	"mode": ["enum", ["practice", "deathmatch", "hunt"]],
+	"weapon": ["enum", WEAPON_IDS],
+	"mode": ["enum", MODE_IDS],
+	# Live combat telemetry (numbers only; optional for HUD callers).
+	"health_pct": ["int", 0, 100],
+	"ult_pct": ["int", 0, 100],
+	"sigstop_ready": ["int", 0, 1],
+	"sudo_active": ["int", 0, 1],
 	# One round's numbers, for the coaching or roast at its end (C12).
 	"round_number": ["int", 1, 100000],
 	"duration_s": ["float", 0.0, 86400.0],
@@ -57,7 +79,7 @@ const STATS := {
 	"ice_node_health_pct": ["int", 0, 100],
 	"hunter_out": ["int", 0, 1],
 	"hunter_health_pct": ["int", 0, 100],
-	"hunter_adapted_weapon": ["enum", ["none", "terminal_cannon", "sigterm", "sigkill_rail", "fork_bomb", "fork_shotgun", "grep_seeker", "rm_rf_cannon", "cron_mines", "ping_sonar"]],
+	"hunter_adapted_weapon": ["enum", HUNTER_WEAPON_IDS],
 	"hunter_adapted_pct": ["int", 0, 100],
 	"breakers_brute": ["int", 0, 9],
 	"breakers_exploit": ["int", 0, 9],
@@ -72,8 +94,8 @@ const STATS := {
 ## The game's own instructions for the end of a round, by task name. Only these words, and
 ## never anything the player or an AI wrote, are ever added to the preamble.
 const TASKS := {
-	"coach": "The round just ended. Give the player one concrete tip for the next round, drawn from these round numbers, in one or two short sentences.",
-	"roast": "The round just ended. Roast the player's play in this round, PG-13, in one or two short sentences. Mock the play and the numbers only, never the player as a person. No slurs, nothing hateful, no profanity beyond mild words.",
+	"coach": "The round just ended. Give the player one concrete tip for the next round, drawn from these round numbers and SIGKILL's movement or Unix-signal arsenal, in one or two short sentences.",
+	"roast": "The round just ended. Roast the player's play in this round with dry cyberpunk terminal wit, PG-13, in one or two short sentences. Mock the play and the numbers only, never the player as a person. No slurs, nothing hateful, no profanity beyond mild words.",
 }
 ## The game's own instruction added to a request carrying the ICEbreaker numbers (I2).
 const BREAKER_LINE := "ICE is in the arena. Also name the one ICEbreaker the player should load next (brute, exploit, cloak or decoy), from the ICE and breaker numbers, in one short sentence that starts with the breaker's name."

@@ -61,16 +61,40 @@ static func shared() -> FreezeTuning:
 	return _shared
 
 
-## Seconds of beam that fill this target's meter.
-func chill_s() -> float:
+## Seconds of beam that fill this target's meter, optionally using a modded shooter's `override_tuning`.
+func chill_s_for(override_tuning: FreezeTuning = null) -> float:
+	var t := override_tuning if override_tuning != null else tuning
 	match kind:
 		Kind.ELITE:
-			return tuning.elite_chill_s
+			return t.elite_chill_s
 		Kind.ICE:
-			return tuning.ice_chill_s
+			return t.ice_chill_s
 		Kind.PLAYER:
-			return tuning.player_chill_s
-	return tuning.chill_s
+			return t.player_chill_s
+	return t.chill_s
+
+
+## Seconds of beam that fill this target's meter.
+func chill_s() -> float:
+	return chill_s_for(null)
+
+
+## Seconds a full meter holds this target frozen, honoring a modded shooter's `override_tuning`
+## (e.g. chmod 000's deep_tank mod lowers freeze:freeze_s from 3.0s to 2.2s).
+func freeze_s_for(override_tuning: FreezeTuning = null) -> float:
+	if override_tuning == null:
+		return freeze_s()
+	var scale := override_tuning.freeze_s / maxf(tuning.freeze_s, EPS)
+	match kind:
+		Kind.ICE:
+			if not is_equal_approx(override_tuning.ice_freeze_s, tuning.ice_freeze_s):
+				return override_tuning.ice_freeze_s
+			return override_tuning.ice_freeze_s * scale
+		Kind.PLAYER:
+			if not is_equal_approx(override_tuning.player_freeze_s, tuning.player_freeze_s):
+				return override_tuning.player_freeze_s
+			return override_tuning.player_freeze_s * scale
+	return override_tuning.freeze_s
 
 
 ## Seconds a full meter holds this target frozen.
@@ -97,16 +121,18 @@ func open() -> bool:
 
 
 ## `seconds` of beam on this target: the meter builds; true when that froze it just now.
-func beam(seconds: float) -> bool:
+## Pass `override_tuning` from the shooter's modded chmod 000 def so freeze mods (like deep_tank) apply.
+func beam(seconds: float, override_tuning: FreezeTuning = null) -> bool:
 	if not is_finite(seconds) or seconds <= 0.0 or not open():
 		return false
-	chill = minf(chill + seconds / chill_s(), 1.0)
-	hold_left = tuning.chill_hold_s
+	var active := override_tuning if override_tuning != null else tuning
+	chill = minf(chill + seconds / chill_s_for(override_tuning), 1.0)
+	hold_left = active.chill_hold_s
 	if chill < 1.0 - EPS:
 		return false
 	chill = 0.0
 	hold_left = 0.0
-	frozen_left = freeze_s()
+	frozen_left = freeze_s_for(override_tuning)
 	freezes += 1
 	return true
 

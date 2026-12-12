@@ -47,9 +47,11 @@ void vertex() {
 void fragment() {
 	vec3 rgb = body_color.rgb;
 	vec3 n = normalize(world_normal);
+	// Hoist derivatives out of dynamic branch so 2x2 helper lanes stay uniform along rooflines.
+	vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), abs(n.y) > 0.99 ? vec3(1.0, 0.0, 0.0) : n));
+	vec2 uv = vec2(dot(world_pos, right), world_pos.y) / window_cell_m;
+	vec2 fw = max(fwidth(uv), vec2(0.0001));
 	if (abs(n.y) < 0.5 && window_share > 0.0) {
-		vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), n));
-		vec2 uv = vec2(dot(world_pos, right), world_pos.y) / window_cell_m;
 		ivec2 cell = ivec2(floor(uv));
 		int face = int(floor(dot(world_pos, n) * 0.1));
 		float roll = hash3(cell.x, cell.y, face);
@@ -62,8 +64,7 @@ void fragment() {
 		}
 		float lit = step(roll, window_share) * (0.5 + 0.5 * hash3(cell.x, cell.y, face + 256));
 		vec2 f = abs(fract(uv) - 0.5);
-		vec2 fw = max(fwidth(uv), vec2(0.0001));
-		vec2 inside = smoothstep(window_size * 0.5 + fw, window_size * 0.5 - fw, f);
+		vec2 inside = 1.0 - smoothstep(window_size * 0.5 - fw, window_size * 0.5 + fw, f);
 		float sharp = inside.x * inside.y;
 		// Past a couple of pixels a cell, the grid becomes its average glow.
 		float far = smoothstep(0.15, 0.5, max(fw.x, fw.y));

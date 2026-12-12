@@ -45,6 +45,7 @@ const GATE_EVERY_S := 2.0
 const DRILL_S := 45.0
 const WAVE_S := 80.0
 const DONE_S := 1.6
+const RESULTS_GUARD_S := 0.45
 const WAVES := [5, 7]
 const MOST_ENEMIES := 9
 const WORKSPACES := 5
@@ -147,6 +148,8 @@ var _lines: VisorLines = null
 var _marks := {}
 var _desktop: Node3D = null
 var _sfx: AudioStreamPlayer = null
+var _sfx_pool: Array[AudioStreamPlayer] = []
+var _sfx_next := 0
 var _pops: Array = []
 var _clock := 0.0
 var _phase_t := 0.0
@@ -163,6 +166,12 @@ static func of(node: Node) -> KeybindGunplay:
 		if not m.is_queued_for_deletion():
 			return m as KeybindGunplay
 	return null
+
+
+## True when Keybind Gunplay is currently showing its end-of-run results card (for HUD / _engage coordination).
+static func showing_results(node: Node) -> bool:
+	var m := of(node)
+	return m != null and m.running and m.phase == "results"
 
 
 static func queue() -> void:
@@ -262,6 +271,9 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	for p in _sfx_pool:
+		if is_instance_valid(p):
+			p.stop()
 	if chord:
 		holding = false  # freed mid-chord (a reload): the next arena's Tab is the top table's again
 
@@ -297,9 +309,10 @@ func begin() -> bool:
 		ice.stand_down = true
 	if rounds != null and is_instance_valid(rounds) and rounds.has_method("hold"):
 		rounds.hold(true)
+	stats = {}
+	seen = {}
 	for id in KeyBook.WEAPONS:
-		if not stats.has(id):
-			stats[id] = {"uses": 0, "hits": 0, "kills": 0, "drill": ""}
+		stats[id] = {"uses": 0, "hits": 0, "kills": 0, "drill": ""}
 		cooling[id] = 0.0
 	_find_workspaces()
 	_build_desktop()
@@ -309,11 +322,16 @@ func begin() -> bool:
 	_lines = VisorLines.new()
 	_lines.through_walls = true
 	add_child(_lines)
-	_sfx = AudioStreamPlayer.new()
-	_sfx.name = "Shortcut"
-	_sfx.bus = SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
-	_sfx.max_polyphony = 4
-	add_child(_sfx)
+	SettingsApply.ensure_buses()
+	var bus: StringName = SettingsApply.bus_or_master(SettingsApply.EFFECTS)
+	_sfx_pool.clear()
+	for i in 4:
+		var p := AudioStreamPlayer.new()
+		p.name = "Shortcut" if i == 0 else "Shortcut%d" % i
+		p.bus = bus
+		add_child(p)
+		_sfx_pool.append(p)
+	_sfx = _sfx_pool[0]
 	drill = 0
 	wave = 0
 	_start_drill()
@@ -329,9 +347,12 @@ func end() -> void:
 		return
 	running = false
 	set_chord(false)
+	_set_player_blocked(false)
 	for e in enemies:
 		var body = e["body"]
 		if is_instance_valid(body) and not body.is_queued_for_deletion():
+			if director != null and is_instance_valid(director) and body.brain != null:
+				director.release_slot(body.brain)
 			body.queue_free()
 	enemies.clear()
 	_release_parked()
@@ -346,8 +367,15 @@ func end() -> void:
 	_hud = null
 	_lines = null
 	_desktop = null
+	_sfx = null
+	_sfx_pool.clear()
 	clear()
 	ended.emit()
+
+
+func _set_player_blocked(blocked: bool) -> void:
+	if player != null and is_instance_valid(player) and "input_blocked" in player:
+		player.input_blocked = blocked
 
 
 func _world() -> RuinsWorld:
@@ -368,8 +396,14 @@ func set_chord(on: bool) -> void:
 		on = false
 	chord = on
 	holding = on
-	if player != null and is_instance_valid(player) and "chord_open" in player:
-		player.chord_open = on
+	if player != null and is_instance_valid(player):
+		if "chord_open" in player:
+			player.chord_open = on
+		if on:
+			if "_fire_down" in player:
+				player._fire_down = false
+			if "vision" in player and player.vision != null and player.vision.has_method("hold"):
+				player.vision.hold(false)
 
 
 func _input(ev: InputEvent) -> void:
@@ -393,9 +427,10 @@ func _input(ev: InputEvent) -> void:
 	if code == KEY_ESCAPE:
 		set_chord(false)
 		return  # Esc is the menu's, as ever
-	get_viewport().set_input_as_handled()
-	if k.pressed and not k.echo:
-		press(code)
+	if k.pressed:
+		get_viewport().set_input_as_handled()
+		if not k.echo:
+			press(code)
 
 
 func _notification(what: int) -> void:
@@ -404,7 +439,9 @@ func _notification(what: int) -> void:
 
 
 func _can_act() -> bool:
-	return player != null and is_instance_valid(player) and player.get("alive") != false and player.get("input_blocked") != true
+	if player == null or not is_instance_valid(player) or player.get("alive") == false or player.get("input_blocked") == true:
+		return false
+	return Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or bool(player.get("assume_captured"))
 
 
 ## The chord on `code` (the stand-in held): its card shown, and its shortcut fired when it is a weapon here and cool.
@@ -480,15 +517,25 @@ func _fire(id: String, entry: Dictionary) -> bool:
 			stats[id]["hits"] = int(stats[id]["hits"]) + 1
 			return true
 		"fullscreen":
+			var marks := on_screen()
+			if marks.is_empty():
+				_note("miss", "no windows in view")
+				card["here"] = "no windows in view: face the daemons"
+				return false
 			full_t = 0.0
-			_full_marks = on_screen()
+			_full_marks = marks
 			return true
 		"workspace":
 			go_to_workspace((workspace + 1) % maxi(workspace_at.size(), 1))
 			return true
 		"goto":
 			var n := int(entry.get("workspace", 1))
-			go_to_workspace((maxi(n, 1) - 1) % maxi(workspace_at.size(), 1))
+			var target_ws := (maxi(n, 1) - 1) % maxi(workspace_at.size(), 1)
+			if target_ws == workspace:
+				_note("workspace", "already on workspace %d" % (workspace + 1))
+				card["here"] = "already on workspace %d: pick another workspace" % (workspace + 1)
+				return false
+			go_to_workspace(target_ws)
 			return true
 		"keys":
 			list_open = not list_open
@@ -565,7 +612,8 @@ func _step_full(delta: float) -> void:
 			if not _hittable(body):
 				continue
 			var p: Vector3 = body.threat_point()
-			body.hit(1.0, p, Vector3.ZERO, KeyFx.SOURCE_PREFIX + "fullscreen")
+			var dmg := 12.0 if KeyFx.is_elite(body) else 1.0
+			body.hit(dmg, p, Vector3.ZERO, KeyFx.SOURCE_PREFIX + "fullscreen")
 			stats["fullscreen"]["hits"] = int(stats["fullscreen"]["hits"]) + 1
 			_pop(body, KeyFx.color_of("fullscreen"))
 		_full_marks.clear()
@@ -613,9 +661,10 @@ func _find_workspaces() -> void:
 	workspace = 0
 
 
-func go_to_workspace(n: int) -> void:
+func go_to_workspace(n: int) -> bool:
 	if workspace_at.is_empty() or player == null or not is_instance_valid(player):
-		return
+		return false
+	var prev := workspace
 	workspace = clampi(n, 0, workspace_at.size() - 1)
 	var to := workspace_at[workspace]
 	player.global_position = to + Vector3.UP * (_stand_y + 0.02)
@@ -627,6 +676,7 @@ func go_to_workspace(n: int) -> void:
 		player.rotation.y = atan2(-look.x, -look.z)
 	slide_t = 0.0
 	_note("workspace", "workspace %d" % (workspace + 1))
+	return workspace != prev
 
 
 func _middle() -> Vector3:
@@ -736,6 +786,7 @@ func _next() -> void:
 			return
 		_clear_enemies()
 		set_chord(false)
+		_set_player_blocked(true)
 		_enter("results")
 		_note("done", "keybind gunplay complete")
 
@@ -797,7 +848,7 @@ func _spawn(kind: String, at: Vector3, slot: String, awake: bool) -> Node3D:
 	dummy.tag_text = TAGS[kind]
 	dummy.respawns = false
 	dummy.art = ZombieArt if kind == "zombie" else (RunawayArt if kind == "runaway" else RogueArt)
-	dummy.seed_wanted = _seed_for(slot)
+	dummy.seed_wanted = _seed_for(slot, phase == "wave")
 	dummy.set_meta(&"keys", slot)
 	dummy.set_meta(&"world", true)  # its kills share the world modes' credit cap (W2)
 	targets.add_child(dummy)
@@ -815,10 +866,14 @@ func _spawn(kind: String, at: Vector3, slot: String, awake: bool) -> Node3D:
 	return dummy
 
 
-func _seed_for(slot: String) -> int:
-	if OS.get_cmdline_user_args().has("--demo") or OS.get_cmdline_args().has("--script"):
-		return DaemonArt.seed_of("keys:%s" % slot) & DaemonArt.SEED_LAST
-	return randi() & DaemonArt.SEED_LAST
+func _seed_for(slot: String, allow_elite: bool = true) -> int:
+	var seed := (DaemonArt.seed_of("keys:%s" % slot) if (OS.get_cmdline_user_args().has("--demo") or OS.get_cmdline_args().has("--script")) else randi()) & DaemonArt.SEED_LAST
+	if not allow_elite:
+		var guard := 0
+		while DaemonArt.elite_of(seed) and guard < 64:
+			seed = (seed + 7919) & DaemonArt.SEED_LAST
+			guard += 1
+	return seed
 
 
 func _clear_enemies() -> void:
@@ -826,6 +881,8 @@ func _clear_enemies() -> void:
 	for e in enemies:
 		var body = e["body"]
 		if is_instance_valid(body) and not body.is_queued_for_deletion():
+			if director != null and is_instance_valid(director) and body.brain != null:
+				director.release_slot(body.brain)
 			if fx != null and body.is_alive():
 				fx.impact(body.threat_point(), Vector3.UP, false, Palette.MINT)
 			body.queue_free()
@@ -887,6 +944,7 @@ func learned() -> PackedStringArray:
 func again() -> void:
 	if phase != "results":
 		return
+	_set_player_blocked(false)
 	stats = {}
 	seen = {}
 	for id in KeyBook.WEAPONS:
@@ -947,6 +1005,8 @@ func _physics_process(delta: float) -> void:
 		"wave":
 			if standing() == 0 or _phase_t >= wave_s:
 				_next()
+		"results":
+			_set_player_blocked(true)
 
 
 func _process(delta: float) -> void:
@@ -979,8 +1039,39 @@ func _process(delta: float) -> void:
 	_draw_visor()
 
 
+func _menu_open() -> bool:
+	var host := get_parent()
+	var hud = host.get_node_or_null("Hud") if host != null else null
+	if hud != null and hud.has_method("pause_menu"):
+		var m = hud.pause_menu()
+		return m != null and is_instance_valid(m) and m.has_method("is_open") and m.is_open()
+	return false
+
+
 func _unhandled_input(ev: InputEvent) -> void:
-	if running and phase == "results" and ev.is_action_pressed("ui_accept"):
+	if not running or phase != "results" or _menu_open() or ev.is_echo():
+		return
+	if ev.is_action_pressed("release_mouse") or (ev is InputEventJoypadButton and (ev as InputEventJoypadButton).pressed and (ev as InputEventJoypadButton).button_index == JOY_BUTTON_B):
+		get_viewport().set_input_as_handled()
+		if player != null and is_instance_valid(player) and player.has_signal("menu_requested"):
+			player.menu_requested.emit()
+		return
+	if ev is InputEventKey:
+		var k := ev as InputEventKey
+		var code := k.physical_keycode if k.physical_keycode != KEY_NONE else k.keycode
+		if code == KEY_SPACE:
+			return
+		if k.pressed and (code == KEY_ENTER or code == KEY_KP_ENTER):
+			get_viewport().set_input_as_handled()
+			again()
+		return
+	if ev is InputEventJoypadButton:
+		var jb := ev as InputEventJoypadButton
+		if jb.pressed and jb.button_index == JOY_BUTTON_A and _phase_t >= RESULTS_GUARD_S:
+			get_viewport().set_input_as_handled()
+			again()
+		return
+	if ev is InputEventAction and ev.is_action_pressed("ui_accept"):
 		get_viewport().set_input_as_handled()
 		again()
 
@@ -1098,10 +1189,20 @@ func _release_parked() -> void:
 # --- For the HUD and the checks. ---
 
 func _play(id: String) -> void:
-	if _sfx == null or not _sfx.is_inside_tree():
+	if _sfx_pool.is_empty():
 		return
-	_sfx.stream = KeyFx.sound(id)
-	_sfx.play()
+	var pick: AudioStreamPlayer = null
+	for p in _sfx_pool:
+		if is_instance_valid(p) and p.is_inside_tree() and not p.playing:
+			pick = p
+			break
+	if pick == null:
+		_sfx_next = (_sfx_next + 1) % _sfx_pool.size()
+		pick = _sfx_pool[_sfx_next]
+	if pick == null or not is_instance_valid(pick) or not pick.is_inside_tree():
+		return
+	pick.stream = KeyFx.sound(id)
+	pick.play()
 
 
 func _note(kind: String, text: String) -> void:

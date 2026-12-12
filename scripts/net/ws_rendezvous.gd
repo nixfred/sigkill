@@ -241,29 +241,30 @@ func _send(data: PackedByteArray) -> bool:
 
 
 ## The link's state and messages: answers to the request, datagrams for the tunnel.
+## Inbound packets arriving during STATE_CLOSING (or right before STATE_CLOSED) are drained
+## before finalizing close so final replies and ENet goodbyes are never dropped.
 func _service() -> void:
 	if _ws == null:
 		return
 	_ws.poll()
 	var state := _ws.get_ready_state()
+	if state == WebSocketPeer.STATE_OPEN:
+		for data in _outbox:
+			_send(data)
+		_outbox.clear()
+	if state == WebSocketPeer.STATE_OPEN or state == WebSocketPeer.STATE_CLOSING or state == WebSocketPeer.STATE_CLOSED:
+		while _ws != null and _ws.get_available_packet_count() > 0:
+			var data := _ws.get_packet()
+			if _ws.was_string_packet():
+				continue
+			var frame := Wire.parse_data(data)
+			if not frame.is_empty():
+				_deliver(frame["slot"], frame["payload"])
+				continue
+			_on_reply(Wire.parse_reply(data))
 	if state == WebSocketPeer.STATE_CLOSED:
 		_ws = null
 		_outbox.clear()
-		return
-	if state != WebSocketPeer.STATE_OPEN:
-		return
-	for data in _outbox:
-		_send(data)
-	_outbox.clear()
-	while _ws != null and _ws.get_available_packet_count() > 0:
-		var data := _ws.get_packet()
-		if _ws.was_string_packet():
-			continue
-		var frame := Wire.parse_data(data)
-		if not frame.is_empty():
-			_deliver(frame["slot"], frame["payload"])
-			continue
-		_on_reply(Wire.parse_reply(data))
 
 
 func _on_reply(reply: Dictionary) -> void:

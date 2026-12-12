@@ -268,9 +268,11 @@ func _add(index: int, pos: Vector3, dir: Vector3, mark: Callable) -> void:
 	var head := MeshInstance3D.new()
 	head.mesh = _head_mesh
 	head.material_override = _head_glow
+	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var trail := MeshInstance3D.new()
 	trail.mesh = _trail_mesh
 	trail.material_override = _trail_glow
+	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(head)
 	add_child(trail)
 	var d := {"index": index, "pos": pos, "dir": dir, "flown": 0.0, "mark": mark, "live": true, "head": head, "trail": trail}

@@ -40,8 +40,8 @@ const LIME := Color(0.721568627, 1.0, 0.176470588)  # #b8ff2d ping's body, its s
 const LIME_HI := Color(0.894117647, 1.0, 0.701960784)  # #e4ffb3 ping's ring front and its tags
 # Weapon viewmodels (A1): dark gunmetal bodies, lighter plates and shrouds, near-black polymer
 # grips, under each weapon's neon trim (its light skin) and hot parts (its beam colour).
-const GUNMETAL := Color(0.047058824, 0.062745098, 0.078431373)  # #0c1014 viewmodel body
-const GUNMETAL_LIGHT := Color(0.109803922, 0.137254902, 0.164705882)  # #1c232a viewmodel plates and shrouds
+const GUNMETAL := Color(0.082352941, 0.109803922, 0.141176471)  # #151c24 viewmodel body (WP-VP-03)
+const GUNMETAL_LIGHT := Color(0.164705882, 0.207843137, 0.258823529)  # #2a3542 viewmodel plates and shrouds (WP-VP-03)
 const POLYMER := Color(0.023529412, 0.027450980, 0.031372549)  # #060708 viewmodel grips and bands
 # Daemons (A2): black obsidian glass, a hostile red rim and scanlines, a cyan split in a glitch,
 # cores in the type's own hostile colour, red glyphs.
@@ -205,11 +205,12 @@ const CRATE_EDGE_ENERGY := 1.6
 const HOSTILE_ENERGY := 3.0
 # Viewmodel metal (A1): how shiny, the neon rim round the silhouette, the glowing seams, and the
 # panel and hex cell sizes, in metres.
-const VIEWMODEL_METALLIC := 0.75
-const VIEWMODEL_ROUGHNESS := 0.32
+const VIEWMODEL_METALLIC := 0.55
+const VIEWMODEL_ROUGHNESS := 0.28
 const VIEWMODEL_PLATE_ROUGHNESS := 0.5
-const VIEWMODEL_RIM_ENERGY := 0.06
-const VIEWMODEL_SEAM_ENERGY := 0.05
+const VIEWMODEL_RIM_ENERGY := 0.38
+const VIEWMODEL_RIM_POWER := 2.6
+const VIEWMODEL_SEAM_ENERGY := 0.26
 const VIEWMODEL_CELL_M := 0.045
 const VIEWMODEL_HEX_CELL_M := 0.022
 const VIEWMODEL_LINE_M := 0.0016
@@ -313,9 +314,9 @@ const ICE_FIELD_FLASH_ENERGY := 6.0
 # barely reflecting, so light falls into it; and its light dimmer and slower than ICE's (the seams, the
 # seals, the core).
 const BLACK_ICE_FACET_ENERGY := 0.01
-const BLACK_ICE_EDGE_ENERGY := 0.08
-const BLACK_ICE_RIM_ENERGY := 0.24
-const BLACK_ICE_RIM_POWER := 4.5
+const BLACK_ICE_EDGE_ENERGY := 0.42
+const BLACK_ICE_RIM_ENERGY := 1.35
+const BLACK_ICE_RIM_POWER := 2.4
 const BLACK_ICE_SPECULAR := 0.12
 const BLACK_ICE_ROUGHNESS := 0.45
 const BLACK_ICE_METALLIC := 0.0
@@ -396,12 +397,12 @@ const TONEMAP_AGX_WHITE := 10.0
 const TONEMAP_AGX_CONTRAST := 1.35
 const TONEMAP_EXPOSURE := 1.05
 const GLOW_INTENSITY := 0.8
-const GLOW_STRENGTH := 1.1
-const GLOW_THRESHOLD := 0.9
+const GLOW_STRENGTH := 0.92
+const GLOW_THRESHOLD := 1.15
 const GLOW_HDR_SCALE := 1.4
-const GLOW_LUMINANCE_CAP := 5.0
+const GLOW_LUMINANCE_CAP := 3.2
 ## Each glow level's weight, levels 1 to 7 (the first is the tightest).
-const GLOW_LEVELS := [0.0, 0.9, 0.7, 0.5, 0.35, 0.15, 0.0]
+const GLOW_LEVELS := [0.0, 0.85, 0.55, 0.30, 0.12, 0.03, 0.0]
 const SSAO_RADIUS := 0.9
 const SSAO_INTENSITY := 1.4
 const SSAO_POWER := 1.6
@@ -535,6 +536,7 @@ static func viewmodel_metal(base: Color, neon: Color, hex: bool = false, plate: 
 	mat.set_shader_parameter("metallic_amount", VIEWMODEL_METALLIC)
 	mat.set_shader_parameter("roughness_amount", VIEWMODEL_PLATE_ROUGHNESS if plate else VIEWMODEL_ROUGHNESS)
 	mat.set_shader_parameter("rim_energy", VIEWMODEL_RIM_ENERGY)
+	mat.set_shader_parameter("rim_power", VIEWMODEL_RIM_POWER)
 	mat.set_shader_parameter("seam_energy", VIEWMODEL_SEAM_ENERGY)
 	mat.set_shader_parameter("cell_m", VIEWMODEL_HEX_CELL_M if hex else VIEWMODEL_CELL_M)
 	mat.set_shader_parameter("line_m", VIEWMODEL_LINE_M)

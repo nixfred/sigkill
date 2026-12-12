@@ -62,6 +62,7 @@ func _build() -> void:
 	size_low = 0.95
 	size_high = 1.1
 	elite_size = 1.1
+	elite = false
 	var count := pick(60, 0, CELLS_LOW, CELLS_HIGH)
 	_shell = SHELL_R * lerpf(0.9, 1.12, dice(61, 0))
 	_tilt = Basis(Vector3(dice(62, 0) - 0.5, 0.0, dice(62, 1) - 0.5).normalized() if dice(62, 2) > 0.05 else Vector3.RIGHT, lerpf(0.1, 0.35, dice(63, 0)))

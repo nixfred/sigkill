@@ -74,7 +74,7 @@ float edge_line(float width_m) {
 	float lo = min(d.x, min(d.y, d.z));
 	float hi = max(d.x, max(d.y, d.z));
 	float mid = d.x + d.y + d.z - lo - hi;
-	float px = fwidth(mid);
+	float px = max(fwidth(mid), 0.0001);
 	float w = max(width_m, px * 1.5);
 	return 1.0 - smoothstep(w * 0.5, w + px, mid);
 }
@@ -113,7 +113,7 @@ void fragment() {
 		vec2 f = fract(g);
 		ivec2 cell = ivec2(floor(g));
 		float diag = hash3(cell.x + 512, cell.y + 512, face + salt) < 0.5 ? f.x - f.y : f.x + f.y - 1.0;
-		float fw = fwidth(g.y);
+		float fw = max(fwidth(g.y), 0.0001);
 		float line = 1.0 - smoothstep(0.07, 0.07 + fw * 2.0, abs(diag) * 0.7071);
 		float far = smoothstep(0.3, 0.7, fw);
 		float run = step(0.86, fract(g.y * 0.07 - clock * 0.35 + float(cell.x) * 0.13));
@@ -123,7 +123,7 @@ void fragment() {
 		vec2 g = (wall - vec2(0.0, 2.0)) / vec2(10.4, 6.2);
 		vec2 f = fract(g);
 		ivec2 cell = ivec2(floor(g));
-		float fw = max(fwidth(g.x), fwidth(g.y));
+		float fw = max(max(fwidth(g.x), fwidth(g.y)), 0.0001);
 		vec2 frame = abs(f - 0.5);
 		float glass = step(frame.x, 0.43) * step(frame.y, 0.4);
 		float rim = glass * (1.0 - step(frame.x, 0.41) * step(frame.y, 0.37));
@@ -158,7 +158,7 @@ void fragment() {
 		}
 		vec2 frame = abs(f - 0.5);
 		float pane = step(frame.x, 0.3) * step(frame.y, 0.22);
-		float fw = max(fwidth(g.x), fwidth(g.y));
+		float fw = max(max(fwidth(g.x), fwidth(g.y)), 0.0001);
 		float far = smoothstep(0.22, 0.55, fw);
 		float k = kind == KIND_FILLER ? 0.55 : (kind == KIND_SKYLINE ? 0.45 : 1.0);
 		rgb += mix(ink * lit * pane, window_color * custom.r * 0.26, far) * window_energy * k;

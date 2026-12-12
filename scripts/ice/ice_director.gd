@@ -145,7 +145,7 @@ var forgets := 0
 var corrupt_left := 0.0
 var jams_on_me := 0
 var corruptions_on_me := 0
-## Host: each joiner's jam, id -> [weapon id, seconds left].
+## Host: each joiner's active weapon jams, id -> {weapon id: seconds left}.
 var _jams := {}
 ## Black ICE (I3): the one in the arena now (null for none); this round's plan, its arrival in seconds
 ## of the round's play (-1 for none this round); the round's play so far; and, for the checks, how many
@@ -359,8 +359,19 @@ func set_staged(on: bool) -> void:
 	staged = on
 	if on:
 		black_plan = -1.0  # none of the director's own (M6: a mission's Black ICE comes on its word)
-	if not on and mode == Mode.RUN:
+	var was := mode
+	_mode_now()
+	if not on and was == Mode.RUN and mode == Mode.RUN:
 		_build_round()
+
+
+## Withdraws any standing Black ICE cleanly (round end, M6/M7 fail/complete, or mission stop): stops
+## its touch and drone at once and lets the blackout lift.
+func withdraw_black() -> void:
+	black_plan = -1.0
+	if mode == Mode.RUN and black != null and is_instance_valid(black) and black.present_now():
+		black.withdraw_now()
+		blacks_withdrawn += 1
 
 
 ## Black ICE of the mission's (M6) at `at` (world space, its foot), from `seed`: its arrival's tell from now, facing the
@@ -509,8 +520,12 @@ func _physics_process(delta: float) -> void:
 	corrupt_left = maxf(corrupt_left - delta, 0.0)
 	if not _jams.is_empty():
 		for id in _jams.keys():
-			_jams[id][1] -= delta
-			if _jams[id][1] <= 0.0:
+			var bag: Dictionary = _jams[id]
+			for w in bag.keys():
+				bag[w] = float(bag[w]) - delta
+				if float(bag[w]) <= 0.0:
+					bag.erase(w)
+			if bag.is_empty():
 				_jams.erase(id)
 	if mode == Mode.OFF or daemons == null:
 		return
@@ -672,6 +687,9 @@ func flatline(id: int) -> void:
 	if _online():
 		if session.has_method("black_ice_flatline"):
 			session.black_ice_flatline(id, black, way)
+	elif daemons != null and daemons.has_method("_coop_on") and daemons._coop_on():
+		if daemons.coop != null and daemons.coop.has_method("damage"):
+			daemons.coop.damage(id, 10000.0, black, way)
 	elif id == 1 and life != null and life.has_method("flatline"):
 		life.flatline(BLACK_NAME, black, way)
 	flatlined.emit(id)
@@ -686,10 +704,7 @@ func _on_round_ended(_number: int = 0) -> void:
 	if _black_came and not flatlined_me():
 		Progress.judged_feat(self, "black_ice")  # this player lived through a round with Black ICE out (C33)
 	_black_came = false
-	black_plan = -1.0
-	if mode == Mode.RUN and black != null and is_instance_valid(black) and black.present_now():
-		black.withdraw_now()
-		blacks_withdrawn += 1
+	withdraw_black()
 
 
 func _drop_black() -> void:
@@ -756,6 +771,7 @@ func take_black_word(seed: int, w: PackedFloat32Array) -> void:
 		if phase == BlackIce.Phase.DOWN or phase == BlackIce.Phase.GONE:
 			_drop_black()  # one this screen never saw arrive is not built to go
 			return
+		_drop_black()
 		_make_black(seed, at, phase)
 		black.phase_t = w[1]
 	black.take_word(phase, w[1], int(w[2]), at, w[6], int(w[7]), w[8], w[9] > 0.5, int(w[10]), w[12])
@@ -860,11 +876,13 @@ func adapt_text() -> String:
 
 ## A blast at `at` (world space) on every piece of ICE standing: each takes `base_at` of its distance
 ## to where the blast meets it (blast_point()), times `scale`, from `source`, with nothing of the
-## level between, as a daemon in a blast does. `space` is the world's physics. How many it hurt.
-func blast(at: Vector3, base_at: Callable, scale: float, source: String, space: PhysicsDirectSpaceState3D) -> int:
+## level between, as a daemon in a blast does. `space` is the world's physics; `shooter` is the
+## intruder who threw it (0 for this machine's own player, or the peer id in a match). How many it hurt.
+func blast(at: Vector3, base_at: Callable, scale: float, source: String, space: PhysicsDirectSpaceState3D, shooter: int = 0) -> int:
 	if mode != Mode.RUN:
 		return 0
 	var hurt := 0
+	var mine_here: bool = shooter == 0 or (_online() and shooter == session.my_id)
 	for piece in pieces():
 		if piece.broken:
 			continue
@@ -875,7 +893,9 @@ func blast(at: Vector3, base_at: Callable, scale: float, source: String, space: 
 		var from := at + Vector3.UP * ForkBomb.SIGHT_LIFT_M
 		if not space.intersect_ray(PhysicsRayQueryParameters3D.create(from, point, IcePiece.LEVEL_LAYER)).is_empty():
 			continue  # a wall between: the blast does not reach
-		if piece.hit(base * scale, point, (point - at).normalized(), source):
+		var dir := (point - at).normalized() if at.distance_to(point) > 0.0001 else Vector3.ZERO
+		var landed: bool = piece.hit(base * scale, point, dir, source) if mine_here else piece.hit_by_other(base * scale, point, dir, shooter, source)
+		if landed:
 			hurt += 1
 	return hurt
 
@@ -895,10 +915,17 @@ func strike(node: IceNode, ids: Array) -> int:
 				var weapon := ""
 				if kind == Effect.JAM and session.combat != null:
 					weapon = session.combat.drawn_by(id)
-					_jams[id] = [weapon, seconds]
+					if weapon != "":
+						var bag: Dictionary = _jams.get(id, {})
+						bag[weapon] = maxf(float(bag.get(weapon, 0.0)), seconds)
+						_jams[id] = bag
 				session.ice_effect(id, kind, seconds, weapon)
 		elif id == 1:
 			take_effect(kind, seconds, "")
+		elif daemons != null and daemons.has_method("_coop_on") and daemons._coop_on() and daemons.coop != null and daemons.coop.has_method("_seat"):
+			var seat: Node = daemons.coop._seat(id)
+			if kind == Effect.JAM and seat != null and is_instance_valid(seat) and seat.has_method("ice_jam"):
+				seat.ice_jam("", seconds)
 		n += 1
 	return n
 
@@ -925,7 +952,14 @@ func corrupting() -> bool:
 
 ## Host: true while joiner `id`'s `weapon` is jammed by a field (its shots with it are refused).
 func jammed(id: int, weapon: String) -> bool:
-	return _jams.has(id) and _jams[id][0] == weapon
+	if not _jams.has(id) or weapon == "":
+		return false
+	return float((_jams[id] as Dictionary).get(weapon, 0.0)) > 0.0
+
+
+## Host: clears every active weapon jam on joiner `id` (death, respawn, disconnect).
+func clear_jam(id: int) -> void:
+	_jams.erase(id)
 
 
 ## Every effect on this player cleared (ICE off, a mode's change).

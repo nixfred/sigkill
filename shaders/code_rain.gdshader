@@ -23,8 +23,9 @@
 shader_type spatial;
 render_mode specular_disabled;
 // Black ICE (I3) dims it: arena_light, the arena's light level (1 normal, its lights_low while it is out),
-// a shader global set by scripts/ice/blackout.gd.
+// a shader global set by scripts/ice/blackout.gd. arena_clock slows with SIGSTOP and holds in M3.
 global uniform float arena_light;
+global uniform float arena_clock;
 
 #include "res://shaders/neon_edge.gdshaderinc"
 
@@ -134,14 +135,14 @@ vec3 rain() {
 	int tail = int(floor(tail_length));
 	// Head, tail, then a dark gap of half a tail to a full tail, repeating down the column.
 	int cycle = tail + int(floor(float(tail) * (0.5 + hash3(column, SALT_GAP, 0))));
-	int step_count = int(floor(TIME * speed + hash3(column, SALT_PHASE, 0) * float(cycle)));
+	int step_count = int(floor(arena_clock * speed + hash3(column, SALT_PHASE, 0) * float(cycle)));
 	// 0 at the leading glyph, counting up the tail behind it. Float mod: it is defined for a
 	// negative row, and these values are small enough to be exact.
 	int k = int(mod(float(row + step_count), float(cycle)));
 	if (k >= tail) {
 		return vec3(0.0);
 	}
-	int tick = int(mod(floor(TIME * flicker_rate + hash3(column, SALT_FLICKER, row) * 8.0), TICK_WRAP));
+	int tick = int(mod(floor(arena_clock * flicker_rate + hash3(column, SALT_FLICKER, row) * 8.0), TICK_WRAP));
 	float bits = glyph(fract(uv), column, row, tick);
 	if (k == 0) {
 		return head_color.rgb * bits;

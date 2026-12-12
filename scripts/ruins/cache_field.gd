@@ -55,6 +55,8 @@ var turn := 0
 var driven := false
 ## Stopped where it stands (the loop broken).
 var frozen := false
+## Held while the mission is paused (freezes wall rewrites and transitions).
+var held := false
 
 var _walls: Array = []
 var _idle_t := 0.0
@@ -246,6 +248,10 @@ func prompt(eye: Vector3, ahead: Vector3) -> bool:
 			face = side
 	if best < 0:
 		return false
+	if _prompt != null and is_instance_valid(_prompt):
+		_prompt.queue_free()
+		_prompt = null
+		_prompt_t = -1.0
 	var node: MeshInstance3D = _walls[best]["node"]
 	node.set_instance_shader_parameter("caret", 0.0)
 	_walls[best]["caret"] = false
@@ -295,8 +301,8 @@ func prompt_node() -> Node3D:
 	return _prompt if _prompt != null and is_instance_valid(_prompt) else null
 
 
-func _process(delta: float) -> void:
-	if _walls.is_empty():
+func _physics_process(delta: float) -> void:
+	if _walls.is_empty() or held:
 		return
 	if not driven and not frozen:
 		_idle_t -= delta
@@ -304,6 +310,11 @@ func _process(delta: float) -> void:
 			rewrite()
 	for i in _walls.size():
 		_step(i, delta)
+
+
+func _process(delta: float) -> void:
+	if _walls.is_empty() or held:
+		return
 	if _prompt_t >= 0.0 and _prompt != null and is_instance_valid(_prompt):
 		_prompt_t += delta
 		(_prompt.get_node("Cursor") as Node3D).visible = fmod(_prompt_t, PROMPT_BLINK_S * 2.0) < PROMPT_BLINK_S

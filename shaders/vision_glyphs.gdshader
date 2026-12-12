@@ -13,6 +13,8 @@
 shader_type spatial;
 render_mode unshaded, depth_test_disabled, depth_draw_never, cull_back, blend_add, shadows_disabled;
 
+global uniform float arena_clock;
+
 const int GLYPH_COLS = 6;
 const int GLYPH_ROWS = 8;
 const float BIT_ON = 0.45;
@@ -77,12 +79,12 @@ vec3 rain(vec2 uv) {
 	float speed = mix(fall_speed_min, fall_speed_max, hash3(column, SALT_SPEED, 0));
 	int tail = int(floor(tail_length));
 	int cycle = tail + int(floor(float(tail) * (0.5 + hash3(column, SALT_GAP, 0))));
-	int step_count = int(floor(TIME * speed + hash3(column, SALT_PHASE, 0) * float(cycle)));
+	int step_count = int(floor(arena_clock * speed + hash3(column, SALT_PHASE, 0) * float(cycle)));
 	int k = int(mod(float(row + step_count), float(cycle)));
 	if (k >= tail) {
 		return vec3(0.0);
 	}
-	int tick = int(mod(floor(TIME * flicker_rate + hash3(column, SALT_FLICKER, row) * 8.0), TICK_WRAP));
+	int tick = int(mod(floor(arena_clock * flicker_rate + hash3(column, SALT_FLICKER, row) * 8.0), TICK_WRAP));
 	float bits = glyph(fract(uv), column, row, tick);
 	if (k == 0) {
 		return head_color.rgb * bits;

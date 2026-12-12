@@ -56,6 +56,32 @@ static func ease_back(u: float) -> float:
 	return 1.0 + (c + 1.0) * pow(u - 1.0, 3.0) + c * pow(u - 1.0, 2.0)
 
 
+static func is_elite(dummy: Node3D) -> bool:
+	if dummy == null or not is_instance_valid(dummy) or not dummy.has_method("art_node"):
+		return false
+	var art = dummy.art_node()
+	return art != null and bool(art.get("elite"))
+
+
+## Hands off transform ownership on `dummy` so overlapping Close/Split/Float combos never snapshot a squashed scale or
+## mid-air lift as permanent rest state.
+static func claim(dummy: Node3D, next_fx: Node3D) -> void:
+	if dummy == null or not is_instance_valid(dummy):
+		return
+	if dummy.has_meta(&"key_fx"):
+		var prev = dummy.get_meta(&"key_fx")
+		if prev != null and is_instance_valid(prev) and prev != next_fx and prev.has_method("finish_restore"):
+			prev.finish_restore()
+	dummy.set_meta(&"key_fx", next_fx)
+
+
+static func release_claim(dummy: Node3D, fx: Node3D) -> void:
+	if dummy == null or not is_instance_valid(dummy):
+		return
+	if dummy.has_meta(&"key_fx") and dummy.get_meta(&"key_fx") == fx:
+		dummy.set_meta(&"key_fx", null)
+
+
 # --- Terminal: the cannon of this mode. ---
 
 class TerminalBlast extends Node3D:
@@ -199,7 +225,8 @@ class TerminalBlast extends Node3D:
 				continue
 			if not _clear_to(point - dir * 0.3, p):
 				continue  # behind a wall or a prop at the blast's edge: shielded (W5, W4's known issue folded in)
-			if body.hit(lerpf(2.0, 1.0, d / RADIUS), p, dir, KeyFx.SOURCE_PREFIX + "terminal"):
+			var dmg := lerpf(16.0, 10.0, d / RADIUS) if KeyFx.is_elite(body) else lerpf(2.0, 1.0, d / RADIUS)
+			if body.hit(dmg, p, dir, KeyFx.SOURCE_PREFIX + "terminal"):
 				hits += 1
 				if not body.is_alive():
 					kills += 1
@@ -237,6 +264,7 @@ class CloseFold extends Node3D:
 	signal landed(effect: Node3D)
 
 	func start(dummy: Node3D) -> void:
+		KeyFx.claim(dummy, self)
 		target = dummy
 		body = dummy.get_node_or_null("Body") as Node3D
 		rest = body.scale if body != null else Vector3.ONE
@@ -338,6 +366,18 @@ class CloseFold extends Node3D:
 		elif body != null and is_instance_valid(body) and not _alive() and body.scale != rest:
 			body.scale = rest  # killed mid-fold by something else: its body whole again as it derezzes (W5, W4's known issue)
 
+	func finish_restore() -> void:
+		if body != null and is_instance_valid(body):
+			body.scale = rest
+		closed = true
+		KeyFx.release_claim(target, self)
+		queue_free()
+
+	func _exit_tree() -> void:
+		if not closed and body != null and is_instance_valid(body):
+			body.scale = rest
+		KeyFx.release_claim(target, self)
+
 	func _close() -> void:
 		closed = true
 		crease.set_param("flash", 1.0)
@@ -350,6 +390,7 @@ class CloseFold extends Node3D:
 			var fx := ParticleFx.of(self)
 			if fx != null:
 				fx.impact(at, Vector3.UP, false, KeyFx.color_of("close"))
+		KeyFx.release_claim(target, self)
 		landed.emit(self)
 
 
@@ -373,6 +414,7 @@ class SplitPane extends Node3D:
 	signal landed(effect: Node3D)
 
 	func start(dummy: Node3D) -> void:
+		KeyFx.claim(dummy, self)
 		target = dummy
 		body = dummy.get_node_or_null("Body") as Node3D
 		rest = body.scale if body != null else Vector3.ONE
@@ -422,6 +464,18 @@ class SplitPane extends Node3D:
 		if u >= 1.0:
 			queue_free()
 
+	func finish_restore() -> void:
+		if body != null and is_instance_valid(body):
+			body.scale = rest
+		cut = true
+		KeyFx.release_claim(target, self)
+		queue_free()
+
+	func _exit_tree() -> void:
+		if not cut and body != null and is_instance_valid(body):
+			body.scale = rest
+		KeyFx.release_claim(target, self)
+
 	func _cut(eye: Vector3) -> void:
 		cut = true
 		frame.visible = false
@@ -434,16 +488,18 @@ class SplitPane extends Node3D:
 			h.global_position = mid + right * side * size.x * 0.25
 			h.face(eye)
 			halves.append(h)
-		if body != null and is_instance_valid(body) and _alive():
+		if body != null and is_instance_valid(body):
 			body.scale = rest
 		if _alive():
 			var at: Vector3 = target.threat_point()
-			if target.hit(2.0, at, right, KeyFx.SOURCE_PREFIX + "split") and not target.is_alive():
+			var dmg := 15.0 if KeyFx.is_elite(target) else 2.0
+			if target.hit(dmg, at, right, KeyFx.SOURCE_PREFIX + "split") and not target.is_alive():
 				kills += 1
 			var fx := ParticleFx.of(self)
 			if fx != null:
 				fx.impact(at, right, false, KeyFx.color_of("split"))
 				fx.impact(at, -right, false, KeyFx.color_of("split"))
+		KeyFx.release_claim(target, self)
 		landed.emit(self)
 
 
@@ -467,6 +523,7 @@ class FloatTile extends Node3D:
 	signal landed(effect: Node3D)
 
 	func start(dummy: Node3D) -> void:
+		KeyFx.claim(dummy, self)
 		target = dummy
 		body = dummy.get_node_or_null("Body") as Node3D
 		ground = dummy.global_position
@@ -518,6 +575,23 @@ class FloatTile extends Node3D:
 		if u >= 1.0:
 			queue_free()
 
+	func finish_restore() -> void:
+		if target != null and is_instance_valid(target):
+			target.global_position = ground
+		if body != null and is_instance_valid(body):
+			body.rotation.y = 0.0
+		slammed = true
+		KeyFx.release_claim(target, self)
+		queue_free()
+
+	func _exit_tree() -> void:
+		if not slammed:
+			if target != null and is_instance_valid(target):
+				target.global_position = ground
+			if body != null and is_instance_valid(body):
+				body.rotation.y = 0.0
+		KeyFx.release_claim(target, self)
+
 	func _slam() -> void:
 		slammed = true
 		tile = KeyWindow.make(Vector2(3.0, 3.0), KeyWindow.Style.FRAME, KeyFx.color_of("float"), "", 10.0)
@@ -533,11 +607,13 @@ class FloatTile extends Node3D:
 			if body != null and is_instance_valid(body):
 				body.rotation.y = 0.0
 			var at: Vector3 = target.threat_point()
-			if target.hit(3.0, at, Vector3.DOWN, KeyFx.SOURCE_PREFIX + "float") and not target.is_alive():
+			var dmg := 20.0 if KeyFx.is_elite(target) else 3.0
+			if target.hit(dmg, at, Vector3.DOWN, KeyFx.SOURCE_PREFIX + "float") and not target.is_alive():
 				kills += 1
 		var fx := ParticleFx.of(self)
 		if fx != null:
 			fx.blast(ground + Vector3.UP * 0.2, KeyFx.color_of("float"), 2.4)
+		KeyFx.release_claim(target, self)
 		landed.emit(self)
 
 
@@ -559,48 +635,63 @@ static func sound(id: String) -> AudioStreamWAV:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(id)
 	var ph := 0.0
+	var ph2 := 0.0
 	for i in count:
 		var s := float(i) / rate
 		var u := s / seconds
+		var edge := smoothstep(0.0, 0.003, s) * smoothstep(0.0, 0.010, seconds - s)
 		var v := 0.0
 		match id:
 			"terminal":
 				var clack := 0.0
 				var at := fmod(s, 0.028)
 				if s < 0.16:
-					clack = rng.randf_range(-1.0, 1.0) * exp(-at * 260.0) * 0.7
-				var f := lerpf(160.0, 46.0, clampf((s - 0.14) / 0.2, 0.0, 1.0))
-				ph += TAU * f / rate
-				var thump := sin(ph) * exp(-maxf(s - 0.14, 0.0) * 9.0) * (1.0 if s >= 0.14 else 0.0)
-				v = clack + thump * 0.9 + rng.randf_range(-1.0, 1.0) * 0.25 * exp(-maxf(s - 0.14, 0.0) * 14.0) * (1.0 if s >= 0.14 else 0.0)
+					var c_ramp := smoothstep(0.0, 0.002, at)
+					clack = rng.randf_range(-1.0, 1.0) * exp(-at * 240.0) * c_ramp * 0.45
+				var thump := 0.0
+				if s >= 0.14:
+					var into := s - 0.14
+					var f := lerpf(160.0, 46.0, clampf(into / 0.2, 0.0, 1.0))
+					ph = fmod(ph + TAU * f / rate, TAU)
+					var t_ramp := smoothstep(0.0, 0.004, into)
+					thump = (sin(ph) * 0.62 + rng.randf_range(-1.0, 1.0) * 0.18 * exp(-into * 14.0)) * exp(-into * 9.0) * t_ramp
+				v = clack + thump
 			"close":
-				var click := rng.randf_range(-1.0, 1.0) * exp(-s * 300.0)
-				var f := lerpf(1800.0, 220.0, clampf((s - 0.16) / 0.3, 0.0, 1.0))
-				ph += TAU * f / rate
-				var zip := signf(sin(ph)) * 0.22 * (1.0 if s >= 0.16 else 0.0) * exp(-maxf(s - 0.4, 0.0) * 30.0)
-				v = click * 0.8 + zip
+				var click := rng.randf_range(-1.0, 1.0) * exp(-s * 280.0) * 0.55
+				var zip := 0.0
+				if s >= 0.16:
+					var into := s - 0.16
+					var f := lerpf(1800.0, 220.0, clampf(into / 0.3, 0.0, 1.0))
+					ph = fmod(ph + TAU * f / rate, TAU)
+					var z_ramp := smoothstep(0.0, 0.004, into)
+					zip = tanh(sin(ph) * 2.5) * 0.24 * z_ramp * exp(-maxf(s - 0.4, 0.0) * 30.0)
+				v = click + zip
 			"split":
 				var f := 2400.0 + 600.0 * sin(s * 40.0)
-				ph += TAU * f / rate
-				v = sin(ph) * exp(-s * 7.0) * 0.4 + rng.randf_range(-1.0, 1.0) * exp(-s * 40.0) * 0.5
+				ph = fmod(ph + TAU * f / rate, TAU)
+				v = sin(ph) * exp(-s * 7.0) * 0.38 + rng.randf_range(-1.0, 1.0) * exp(-s * 40.0) * 0.42
 			"float":
 				var f := lerpf(110.0, 520.0, clampf(u / 0.4, 0.0, 1.0))
-				ph += TAU * f / rate
-				var rise := (sin(ph) * 0.25 + rng.randf_range(-1.0, 1.0) * 0.12) * sin(PI * clampf(u / 0.95, 0.0, 1.0))
+				ph = fmod(ph + TAU * f / rate, TAU)
+				var rise := (sin(ph) * 0.24 + rng.randf_range(-1.0, 1.0) * 0.10) * sin(PI * clampf(u / 0.95, 0.0, 1.0))
 				var slam := 0.0
-				if s > 1.56:
-					slam = (rng.randf_range(-1.0, 1.0) * 0.6 + sin((s - 1.56) * TAU * 55.0)) * exp(-(s - 1.56) * 18.0)
+				if s >= 1.56:
+					var into := s - 1.56
+					ph2 = fmod(ph2 + TAU * 55.0 / rate, TAU)
+					var s_ramp := smoothstep(0.0, 0.004, into)
+					slam = (rng.randf_range(-1.0, 1.0) * 0.32 + sin(ph2) * 0.52) * exp(-into * 18.0) * s_ramp
 				v = rise + slam
 			"fullscreen":
 				var f := lerpf(80.0, 640.0, pow(clampf(u, 0.0, 1.0), 0.5))
-				ph += TAU * f / rate
-				v = (sin(ph) * 0.4 + sin(ph * 1.5) * 0.2 + rng.randf_range(-1.0, 1.0) * 0.15) * sin(PI * clampf(u, 0.0, 1.0))
+				ph = fmod(ph + TAU * f / rate, TAU)
+				ph2 = fmod(ph2 + TAU * f * 1.5 / rate, TAU)
+				v = (sin(ph) * 0.4 + sin(ph2) * 0.2 + rng.randf_range(-1.0, 1.0) * 0.14) * sin(PI * clampf(u, 0.0, 1.0))
 			"workspace", "goto":
 				v = rng.randf_range(-1.0, 1.0) * sin(PI * u) * 0.5 * (0.6 + 0.4 * sin(s * 90.0))
 			_:
-				ph += TAU * 1320.0 / rate
+				ph = fmod(ph + TAU * 1320.0 / rate, TAU)
 				v = sin(ph) * exp(-s * 60.0) * 0.35
-		data.encode_s16(i * 2, int(clampf(v * 0.85, -1.0, 1.0) * 32767.0))
+		data.encode_s16(i * 2, int(clampf(v * edge * 0.85, -0.95, 0.95) * 32767.0))
 	var stream := AudioStreamWAV.new()
 	stream.format = AudioStreamWAV.FORMAT_16_BITS
 	stream.mix_rate = rate

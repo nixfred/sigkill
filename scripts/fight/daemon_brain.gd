@@ -132,15 +132,21 @@ const SHELL_BOB_M := 0.6
 const SHELL_SPEED := 4.0
 const SHELL_EYE_M := 2.16
 const SHELL_VOLLEY_S := 7.0
+const SHELL_TELL_S := 0.85
+const SHELL_STRIKE_BEAT_S := 0.06
 const SHELL_VOLLEY := 3
 const SHELL_VOLLEY_GAP_S := 0.18
 const SHELL_BOLT_OUT_M := 2.0
+const SHELL_FAN := 0.36
 const STATE_NAMES := ["home", "hunt", "tell", "strike", "recover", "return", "scatter", "down"]
 ## The level: what blocks sight, a bolt and a step.
 const LEVEL_MASK := 1
-## The daemon's middle above its feet (its body's centre), and its body's radius for walls.
+## The daemon's middle above its feet (its body's centre), its body's radius for walls, and vertical reach for ground melee.
 const MIDDLE_M := 0.9
 const RADIUS_M := 0.55
+const MELEE_VERT_M := 2.2
+## How long a walker commits to one wall-flank side before re-evaluating (prevents corner wobble).
+const WALL_COMMIT_S := 0.85
 ## How close counts as home, metres.
 const HOME_M := 0.3
 ## A walker's feelers and wall checks sit this far above its feet (under a low wall's top, over
@@ -292,8 +298,19 @@ var _hup_rng := RandomNumberGenerator.new()
 var _orbit := 0.0
 var _risen := 0.0
 var _volley_left := 0
+var _volley_total := SHELL_VOLLEY
 var _volley_wait := 0.0
+var _shell_tell := 0.0
+var _shell_strike := 0.0
+var _shell_reg := "all"
+var shell_tells := 0
 var volleys := 0
+## Wall-flank side commitment (+1 / -1) and clock expiry for smooth obstacle navigation.
+var _wall_side := 0.0
+var _wall_until := -1.0
+## Prey velocity sampling during TELL for mild Hard-difficulty zombie bolt lead.
+var _prey_prev := Vector3.INF
+var _prey_vel := Vector3.ZERO
 
 
 func _init(owner: Node3D, daemon_art: DaemonArt) -> void:
@@ -333,6 +350,8 @@ func step(delta: float, d) -> void:
 		velocity = Vector3.ZERO
 		art.drive(DaemonArt.Act.IDLE)
 		return  # rooted (M2): it stands; its children fight
+	if dummy.has_method("held_by_hole") and dummy.held_by_hole():
+		moved = true  # a daemon dragged while chmod-frozen still remembers it left home
 	if _held_by_chmod(d):
 		return  # chmod 000: frozen, its clock and every timer held
 	if hup_pending:
@@ -404,6 +423,8 @@ func rest(delta: float, d) -> void:
 		art.displays = true
 		flown_frame = Engine.get_physics_frames()  # W1: its flock flies it round its nest in practice too, never diving
 		return
+	if dummy.has_method("held_by_hole") and dummy.held_by_hole():
+		moved = true  # dragged while chmod-frozen in practice still walks home once free
 	if _held_by_chmod(d):
 		return  # frozen in practice too (C29): it stands where the beam caught it
 	if hup_pending:
@@ -458,6 +479,15 @@ func pinged(from: Vector3, d) -> bool:
 		return false  # a confused daemon's lash (C32) is no attack on a player: a ping leaves it
 	_release(d)
 	burst_left = 0
+	if kind == "pegged":
+		_pegged_tell = 0.0
+		_volley_left = 0
+		cooldown = maxf(cooldown, PEGGED_WAIT_COOL_S * 0.6)
+	elif kind == "shell":
+		_shell_tell = 0.0
+		_shell_strike = 0.0
+		_volley_left = 0
+		cooldown = maxf(cooldown, SHELL_VOLLEY_S * 0.5)
 	staggers += 1
 	_flee_from = from if from.is_finite() else dummy.global_position
 	_note("stagger")
@@ -563,6 +593,11 @@ func _step_tell(delta: float, d) -> void:
 	velocity = Vector3.ZERO
 	var target: Vector3 = d.prey_point(prey) if d.prey_valid(prey) and not d.prey_hidden(prey) else Vector3.INF
 	if target.is_finite():
+		if _prey_prev.is_finite() and delta > 0.0001:
+			_prey_vel = _prey_vel.lerp((target - _prey_prev) / delta, 0.35)
+		else:
+			_prey_vel = Vector3.ZERO
+		_prey_prev = target
 		_face(target, delta, d)
 	if state_t < tell_s:
 		return
@@ -601,10 +636,19 @@ func _strike(target: Vector3, d) -> void:
 		burst_left = maxi(burst_left - 1, 0)
 	elif kind == "zombie":
 		var from: Vector3 = _claw()
+		var aim_at := target
+		if d.aggression() > 1.05 and _prey_vel.length_squared() > 0.25:
+			var flight_t := from.distance_to(target) / maxf(d.tuning.zombie_bolt_speed, 1.0)
+			var lead := Vector3(_prey_vel.x, 0.0, _prey_vel.z) * (flight_t * 0.35)
+			var lead_at := target + lead.limit_length(1.8)
+			if d.clear(from, lead_at):
+				aim_at = lead_at
 		# The bolt's path is checked before it is thrown: nothing through the level.
-		if d.clear(from, target):
-			d.throw_bolt(self, from, (target - from).normalized())
-			_thrown = true
+		if d.clear(from, aim_at):
+			if d.throw_bolt(self, from, (aim_at - from).normalized()) != null:
+				_thrown = true
+			else:
+				_note("miss")
 		else:
 			_note("miss")
 
@@ -627,7 +671,7 @@ func _step_strike(delta: float, d) -> void:
 				if not _rammed and d.prey_valid(prey):
 					var at: Vector3 = d.prey_point(prey)
 					var middle: Vector3 = dummy.global_position + Vector3.UP * MIDDLE_M
-					if _flat(at - middle).length() <= ELITE_ZOMBIE_RAM_M and d.prey_attackable(prey) and d.clear(middle, at):
+					if middle.distance_to(at) <= ELITE_ZOMBIE_RAM_M and d.prey_attackable(prey) and d.clear(middle, at):
 						_rammed = true
 						rams += 1
 						_land(t.zombie_bolt_damage * ELITE_ZOMBIE_RAM_SCALE, _strike_dir, d)
@@ -1168,6 +1212,8 @@ func _go_home() -> void:
 
 func _tell() -> void:
 	tells += 1
+	_prey_prev = Vector3.INF
+	_prey_vel = Vector3.ZERO
 	_note("tell")
 	_enter(State.TELL)
 
@@ -1235,8 +1281,9 @@ func _eye(d) -> Vector3:
 	return dummy.global_position + Vector3.UP * height
 
 
-## The shell's step (M7): up to its height over its home and round its orbit, facing its prey, a volley of bolts from its
-## heart every SHELL_VOLLEY_S while the prey is in sight and attackable. It takes no attacker's slot: it is the fight.
+## The shell's step (M7): up to its height over its home and round its orbit, facing its prey, with a telegraphed
+## TELL flare and STRIKE beat before each volley (register-escalated patterns as the world tears). It takes no
+## attacker's slot: it is the fight.
 func _step_shell(delta: float, d) -> void:
 	if not has_home:
 		take_home()
@@ -1251,7 +1298,12 @@ func _step_shell(delta: float, d) -> void:
 	dummy.global_position += step
 	moved = true
 	velocity = step / maxf(delta, 0.0001)
-	art.drive(DaemonArt.Act.MOVE if _volley_left <= 0 else DaemonArt.Act.STRIKE)
+	if state == State.SCATTER:
+		var scatter_s := _scatter_s(d)
+		art.drive(DaemonArt.Act.SCATTER, state_t / scatter_s)
+		if state_t >= scatter_s:
+			_enter(State.HOME)
+		return
 	if prey == 0 or not d.prey_valid(prey) or d.prey_hidden(prey):
 		prey = 0
 		for id in d.prey_ids():
@@ -1260,31 +1312,100 @@ func _step_shell(delta: float, d) -> void:
 				break
 	if prey == 0:
 		_volley_left = 0
+		_shell_tell = 0.0
+		_shell_strike = 0.0
+		if state != State.HOME:
+			_enter(State.HOME)
+		art.drive(DaemonArt.Act.MOVE)
 		return
 	var target: Vector3 = d.prey_point(prey)
 	if not target.is_finite():
+		art.drive(DaemonArt.Act.MOVE)
 		return
 	last_seen = target
 	_face(target, delta, d)
 	var middle := _eye(d)
 	if _volley_left > 0:
+		art.drive(DaemonArt.Act.STRIKE, 1.0 - float(_volley_left) / float(maxi(_volley_total, 1)))
 		_volley_wait -= delta
 		if _volley_wait <= 0.0:
-			_volley_wait = SHELL_VOLLEY_GAP_S
+			var k := _volley_total - _volley_left
 			_volley_left -= 1
-			var dir := (target - middle).normalized()
-			if d.clear(middle + dir * SHELL_BOLT_OUT_M, target):
-				d.throw_bolt(self, middle + dir * SHELL_BOLT_OUT_M, dir)
-			else:
-				_note("miss")
+			_volley_wait = SHELL_VOLLEY_GAP_S * (0.72 if _shell_reg == "cyberpunk" else 1.0)
+			_shell_bolt(k, middle, target, d)
 		return
+	if _shell_strike > 0.0:
+		_shell_strike -= delta
+		art.drive(DaemonArt.Act.STRIKE, 1.0 - maxf(_shell_strike, 0.0) / SHELL_STRIKE_BEAT_S)
+		if _shell_strike <= 0.0:
+			if d.prey_attackable(prey) and d.clear(middle, target):
+				_shell_reg = _shell_register()
+				_volley_total = 5 if _shell_reg == "tron" else (4 if _shell_reg == "matrix" or _shell_reg == "cyberpunk" else SHELL_VOLLEY)
+				_volley_left = _volley_total - 1
+				_volley_wait = SHELL_VOLLEY_GAP_S * (0.72 if _shell_reg == "cyberpunk" else 1.0)
+				volleys += 1
+				attacks += 1
+				_enter(State.HOME)
+				_note("attack")
+				_shell_bolt(0, middle, target, d)
+			else:
+				_note("abort")
+				_enter(State.HOME)
+		return
+	if _shell_tell > 0.0:
+		_shell_tell -= delta
+		art.drive(DaemonArt.Act.TELL, 1.0 - maxf(_shell_tell, 0.0) / SHELL_TELL_S)
+		if _shell_tell <= 0.0:
+			if d.prey_attackable(prey) and d.clear(middle, target):
+				_shell_strike = SHELL_STRIKE_BEAT_S
+				_enter(State.STRIKE)
+			else:
+				_note("abort")
+				_enter(State.HOME)
+		return
+	art.drive(DaemonArt.Act.MOVE)
+	if state != State.HOME:
+		_enter(State.HOME)
 	if cooldown <= 0.0 and _risen >= 1.0 and d.prey_attackable(prey) and d.clear(middle, target):
 		cooldown = SHELL_VOLLEY_S
-		_volley_left = SHELL_VOLLEY
-		_volley_wait = 0.0
-		volleys += 1
-		attacks += 1
-		_note("attack")
+		_shell_tell = SHELL_TELL_S
+		shell_tells += 1
+		tells += 1
+		_enter(State.TELL)
+		_note("tell")
+
+
+func _shell_register() -> String:
+	if _ruins_world == null or not is_instance_valid(_ruins_world):
+		_ruins_world = RuinsWorld.of(dummy)
+	if _ruins_world != null and _ruins_world.register != "":
+		return _ruins_world.register
+	return "all"
+
+
+func _shell_bolt(k: int, middle: Vector3, target: Vector3, d) -> void:
+	var to := target - middle
+	var dir := to.normalized() if to.length_squared() > 0.0001 else Vector3.FORWARD
+	if k > 0:
+		if _shell_reg == "tron":
+			# Geometric alternating fan after the lead centre bolt.
+			var side := 1.0 if (k % 2) == 1 else -1.0
+			var step_i := ceili(float(k) * 0.5)
+			dir = (Basis(Vector3.UP, side * SHELL_FAN * 0.5 * float(step_i)) * dir).normalized()
+		elif _shell_reg == "matrix":
+			# Cascading vertical spread simulating rain-column strikes.
+			var lift := lerpf(-0.08, 0.12, float(k) / float(maxi(_volley_total - 1, 1)))
+			dir = (dir + Vector3(0.0, lift, 0.0)).normalized()
+		elif _shell_reg == "cyberpunk":
+			# Tight overclocked weave.
+			var weave := (1.0 if (k % 2) == 1 else -1.0) * 0.14
+			dir = (Basis(Vector3.UP, weave) * dir).normalized()
+	var from := middle + dir * SHELL_BOLT_OUT_M
+	if d.clear(middle, from):
+		if d.throw_bolt(self, from, dir) == null:
+			_note("miss")
+	else:
+		_note("miss")
 
 
 ## A pegged core's step (W1): up out of its home to its height and round its orbit, facing its prey; its tell (it draws in
@@ -1292,6 +1413,12 @@ func _step_shell(delta: float, d) -> void:
 ## shorter the hotter it runs (its art's heat, the process's live CPU). It takes no attacker's slot: it is the event.
 func _step_pegged(delta: float, d) -> void:
 	_pegged_hover(delta)
+	if state == State.SCATTER:
+		var scatter_s := _scatter_s(d)
+		art.drive(DaemonArt.Act.SCATTER, state_t / scatter_s)
+		if state_t >= scatter_s:
+			_enter(State.HUNT if prey != 0 and d.prey_valid(prey) else State.HOME)
+		return
 	if prey == 0 or not d.prey_valid(prey) or d.prey_hidden(prey):
 		prey = 0
 		for id in d.prey_ids():
@@ -1312,16 +1439,21 @@ func _step_pegged(delta: float, d) -> void:
 		return
 	if _pegged_tell > 0.0:
 		_pegged_tell -= delta
-		art.drive(DaemonArt.Act.TELL, 1.0 - _pegged_tell / PEGGED_TELL_S)
-		if prey != 0 and d.prey_valid(prey):
+		art.drive(DaemonArt.Act.TELL, 1.0 - maxf(_pegged_tell, 0.0) / PEGGED_TELL_S)
+		if prey != 0 and d.prey_valid(prey) and not d.prey_hidden(prey):
 			_face(d.prey_point(prey), delta, d)
 		if _pegged_tell <= 0.0:
-			_volley_left = PEGGED_VOLLEY
-			_volley_wait = 0.0
-			volleys += 1
-			attacks += 1
-			_enter(State.STRIKE)
-			_note("attack")
+			var can_fire: bool = prey != 0 and d.prey_valid(prey) and not d.prey_hidden(prey) and d.prey_attackable(prey) and d.clear(_eye(d), d.prey_point(prey))
+			if can_fire:
+				_volley_left = PEGGED_VOLLEY
+				_volley_wait = 0.0
+				volleys += 1
+				attacks += 1
+				_enter(State.STRIKE)
+				_note("attack")
+			else:
+				_note("abort")
+				_enter(State.RECOVER)
 		return
 	art.drive(DaemonArt.Act.MOVE)
 	if state != State.HUNT and state != State.HOME:
@@ -1388,10 +1520,13 @@ func _claw() -> Vector3:
 func _in_range(target: Vector3, d) -> bool:
 	var t: DaemonAiTuning = d.tuning
 	var gap := _flat(target - dummy.global_position).length()
+	var vert := absf(target.y - (dummy.global_position.y + MIDDLE_M))
 	match kind:
 		"rogue":
-			return gap <= t.rogue_reach_m * (ELITE_ROGUE_REACH if elite else 1.0)
+			return vert <= MELEE_VERT_M and gap <= t.rogue_reach_m * (ELITE_ROGUE_REACH if elite else 1.0)
 		"zombie":
+			if elite and vert > MELEE_VERT_M:
+				return false
 			return gap <= t.zombie_range_m
 	return gap <= t.swarm_orbit_m + 2.0
 
@@ -1400,10 +1535,13 @@ func _in_range(target: Vector3, d) -> bool:
 func _in_reach(target: Vector3, d) -> bool:
 	var t: DaemonAiTuning = d.tuning
 	var gap := _flat(target - dummy.global_position).length()
+	var vert := absf(target.y - (dummy.global_position.y + MIDDLE_M))
 	match kind:
 		"rogue":
-			return gap <= t.rogue_reach_m + t.rogue_lunge_m * (ELITE_ROGUE_LUNGE if elite else 1.0)
+			return vert <= MELEE_VERT_M and gap <= t.rogue_reach_m + t.rogue_lunge_m * (ELITE_ROGUE_LUNGE if elite else 1.0)
 		"zombie":
+			if elite and vert > MELEE_VERT_M:
+				return false
 			return gap <= t.zombie_range_m
 	return gap <= t.swarm_orbit_m + 4.0
 
@@ -1415,18 +1553,46 @@ func _hunt_goal(target: Vector3, delta: float, d) -> Vector3:
 		"rogue", "zombie":
 			var keep: float = t.rogue_reach_m * 0.7 if kind == "rogue" else t.zombie_keep_m
 			var way := _flat(target - here)
-			if way.length() <= keep:
+			var dist := way.length()
+			if dist <= keep:
 				return here
-			var goal := target - way.normalized() * keep
-			if kind == "rogue" and elite and way.length() > keep * 2.5:
+			var goal := target - way / dist * keep
+			if kind == "rogue" and elite and dist > keep * 2.5:
 				# A rogue elite flanks (M5): off the straight line, round to a side, the side swapped now and then.
 				if clock - _flank_at > ELITE_FLANK_S:
 					_flank_at = clock
 					_flank_side = -_flank_side
 				goal += Vector3(-way.z, 0.0, way.x).normalized() * ELITE_FLANK_M * _flank_side
+			elif prey > 0 and dist > keep * 1.9:
+				# Subtle squad spread when multiple ground daemons hunt the same player: avoids conga-line stacking.
+				var bias := _squad_flank(d)
+				if bias != 0.0:
+					var taper := clampf((dist - keep * 1.9) / 4.0, 0.0, 1.0)
+					goal += Vector3(-way.z, 0.0, way.x).normalized() * (1.8 * bias * taper)
 			goal.y = here.y
 			return goal
 	return _orbit_goal(target, delta, d)
+
+
+## Deterministic lateral flank bias (-1, 0, or +1) when peers hunt the same prey.
+func _squad_flank(d) -> float:
+	if d == null or prey <= 0:
+		return 0.0
+	var idx := 0
+	var total := 0
+	for other in d.brains():
+		if other == null or other.prey != prey or (other.kind != "rogue" and other.kind != "zombie"):
+			continue
+		if not is_instance_valid(other.dummy) or not other.dummy.is_alive():
+			continue
+		if other == self:
+			idx = total
+		total += 1
+	if total <= 1:
+		return 0.0
+	if idx == 0:
+		return 0.0
+	return 1.0 if (idx % 2) == 1 else -1.0
 
 
 ## The swarm's place on its circle round `target`, a little ahead the way it goes round, at its
@@ -1590,6 +1756,13 @@ func _free_step(from: Vector3, step: Vector3, d) -> Vector3:
 	var slid := step - normal * step.dot(normal)
 	if kind != "swarm":
 		slid.y = 0.0
+	# If embedded inside wall clearance (e.g. pulled flush by a /dev/null hole), nudge gently off the surface.
+	var clear_d: float = from.distance_to(hit["position"] as Vector3)
+	if clear_d < RADIUS_M * 0.92:
+		var push := normal * minf(length, RADIUS_M - clear_d + 0.04)
+		var out_hit: Dictionary = d.cast(from, from + normal * (push.length() + RADIUS_M * 0.5))
+		if out_hit.is_empty() or _walkable(out_hit):
+			slid += push
 	if slid.length() < 0.000001:
 		return Vector3.ZERO
 	var again: Dictionary = d.cast(from, from + slid.normalized() * (slid.length() + RADIUS_M))
@@ -1601,7 +1774,8 @@ func _walkable(hit: Dictionary) -> bool:
 	return kind != "swarm" and (hit["normal"] as Vector3).y > WALK_NORMAL_Y
 
 
-## Its feelers: ahead blocked within feeler_m, it turns to the nearer clear side of ahead.
+## Its feelers: ahead blocked within feeler_m, it turns around cover via multi-angle probes and smooth wall-tangent
+## sliding with side commitment hysteresis so walkers and Hunters never stall dead on wide blocks.
 func _steer(want: Vector3, d) -> Vector3:
 	var speed := want.length()
 	if speed < 0.0001:
@@ -1611,13 +1785,57 @@ func _steer(want: Vector3, d) -> Vector3:
 	var reach: float = d.tuning.feeler_m
 	var ahead: Dictionary = d.cast(from, from + way * reach)
 	if ahead.is_empty() or _walkable(ahead):
+		if clock >= _wall_until:
+			_wall_side = 0.0
 		return want
-	for turn in [FEELER_ANGLE, -FEELER_ANGLE, 2.0 * FEELER_ANGLE, -2.0 * FEELER_ANGLE]:
+	var normal: Vector3 = _flat(ahead["normal"] as Vector3)
+	if normal.length_squared() < 0.0001:
+		normal = -_flat(way)
+	normal = normal.normalized() if normal.length_squared() > 0.0001 else Vector3.BACK
+	var tang_pos := Vector3(-normal.z, 0.0, normal.x)
+	var flat_way := _flat(way)
+	var pref := _wall_side
+	if pref == 0.0 or clock >= _wall_until:
+		var align := flat_way.dot(tang_pos)
+		if absf(align) > 0.08:
+			pref = 1.0 if align > 0.0 else -1.0
+		else:
+			# Head-on against a flat wall: probe both tangents for the nearer edge, tie-breaking deterministically by name.
+			var probe_m := reach * 2.4
+			var hit_p: Dictionary = d.cast(from, from + tang_pos * probe_m)
+			var hit_n: Dictionary = d.cast(from, from - tang_pos * probe_m)
+			var dist_p := probe_m if hit_p.is_empty() or _walkable(hit_p) else from.distance_to(hit_p["position"] as Vector3)
+			var dist_n := probe_m if hit_n.is_empty() or _walkable(hit_n) else from.distance_to(hit_n["position"] as Vector3)
+			if absf(dist_p - dist_n) > 0.25:
+				pref = 1.0 if dist_p > dist_n else -1.0
+			else:
+				pref = 1.0 if (hash(String(dummy.name)) & 1) == 0 else -1.0
+	var turns := [pref * FEELER_ANGLE, pref * 2.0 * FEELER_ANGLE, pref * PI * 0.5, -pref * FEELER_ANGLE, -pref * 2.0 * FEELER_ANGLE, -pref * PI * 0.5]
+	for turn in turns:
 		var side := way.rotated(Vector3.UP, turn)
 		var beside: Dictionary = d.cast(from, from + side * reach)
 		if beside.is_empty() or _walkable(beside):
+			_wall_side = 1.0 if turn >= 0.0 else -1.0
+			_wall_until = clock + WALL_COMMIT_S
 			return side * speed
-	return want * 0.3
+	# Wide cover block: every forward feeler hit, so slide smoothly along the committed wall tangent.
+	var tang := tang_pos * pref
+	var check_m := RADIUS_M + 0.45
+	var t_hit: Dictionary = d.cast(from, from + tang * check_m)
+	if not t_hit.is_empty() and not _walkable(t_hit):
+		var alt := -tang
+		var alt_hit: Dictionary = d.cast(from, from + alt * check_m)
+		if alt_hit.is_empty() or _walkable(alt_hit):
+			tang = alt
+			pref = -pref
+	_wall_side = pref
+	_wall_until = clock + WALL_COMMIT_S
+	var wall_gap := from.distance_to(ahead["position"] as Vector3)
+	var out_bias := normal * 0.25 if wall_gap < RADIUS_M + 0.2 else Vector3.ZERO
+	var slide_dir := (tang + out_bias).normalized()
+	if kind == "swarm":
+		slide_dir = Vector3(slide_dir.x, way.y * 0.5, slide_dir.z).normalized()
+	return slide_dir * speed
 
 
 ## Away from every other daemon closer than keep_apart_m, stronger the closer.

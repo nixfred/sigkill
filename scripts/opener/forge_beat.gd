@@ -222,11 +222,11 @@ func heart() -> Vector3:
 # --- Running. ---
 
 ## Everything at `elapsed` on the opener's clock; `camera` is the camera's place now.
-func step(elapsed: float, camera: Transform3D) -> void:
+func step(elapsed: float, camera: Transform3D, delta: float = 0.016) -> void:
 	if not _built:
 		return
 	_step_cells(elapsed, camera)
-	_step_rifle(elapsed)
+	_step_rifle(elapsed, delta)
 	_step_dare(elapsed)
 	_step_shot(elapsed, camera)
 	_step_burst(elapsed)
@@ -436,7 +436,7 @@ func _wear_forging(on: bool) -> void:
 				mesh_node.set_surface_override_material(surface, kept["surfaces"][surface])
 
 
-func _step_rifle(elapsed: float) -> void:
+func _step_rifle(elapsed: float, delta: float) -> void:
 	if _rifle == null:
 		return
 	var shown := elapsed >= print_from() and (_shot_at < 0.0 or elapsed < _shot_at + OpenerScore.BLACK_BEATS * OpenerScore.BEAT_S)
@@ -475,7 +475,7 @@ func _step_rifle(elapsed: float) -> void:
 		place += Vector3(0.0, 0.02 * k, 0.11 * k)
 		turn.x += 0.16 * k
 	_rifle.transform = Transform3D(Basis.from_euler(turn), place)
-	_rifle.idle(0.016)
+	_rifle.idle(delta)
 
 
 ## The rifle's own lit pieces (its coils, which light from the weapon's own glow, not the trim's) at RIFLE_GLOW of what it

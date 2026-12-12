@@ -49,8 +49,13 @@ const RELOAD_LABEL := "$ traceroute core-sink"
 ## how near its middle.
 const RIDE_SPEED := 24.0
 const BURST_SPEED := 64.0
+const SLIP_SPEED := 38.0
+const SLIP_S := 0.8
 const BURST_S := 0.9
 const BOARD_S := 0.35
+const YAW_SLERP_S := 0.15
+const RESULTS_GRACE_S := 0.45
+const MITM_GRACE_S := 1.2
 const PORT_REACH := 1.9
 ## How nearly a player on a port must face out along its link to board (the cosine: within about 72 degrees).
 const FACE_OUT := 0.3
@@ -147,6 +152,8 @@ var _hud: CanvasLayer = null
 var _lines: VisorLines = null
 var _marks := {}
 var _sfx: AudioStreamPlayer = null
+var _sfx_pool: Array[AudioStreamPlayer] = []
+var _sfx_idx := 0
 var _parked: Array = []
 ## The packet the player rides: a slab of light under its feet, in its link's colour.
 var _rider: MeshInstance3D = null
@@ -232,11 +239,18 @@ func begin() -> bool:
 	_lines = VisorLines.new()
 	_lines.through_walls = true
 	add_child(_lines)
-	_sfx = AudioStreamPlayer.new()
-	_sfx.name = "Packets"
-	_sfx.bus = SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
-	_sfx.max_polyphony = 4
-	add_child(_sfx)
+	SettingsApply.ensure_buses()
+	_sfx_pool.clear()
+	_sfx_idx = 0
+	var bus: StringName = SettingsApply.bus_or_master(SettingsApply.EFFECTS)
+	for k in 4:
+		var p := AudioStreamPlayer.new()
+		p.name = "Packets%d" % k
+		p.bus = bus
+		p.max_polyphony = 2
+		add_child(p)
+		_sfx_pool.append(p)
+	_sfx = _sfx_pool[0]
 	_start_run()
 	began.emit()
 	return true
@@ -247,7 +261,17 @@ func _start_run() -> void:
 	reached = {}
 	trace = []
 	ride = {}
+	events.clear()
 	_dups.clear()
+	_board_t = 0.0
+	_board_link = -1
+	_port_block = -1
+	_fall_t = 0.0
+	_fall_from = -1
+	_hop_lost = 0
+	_flood_t = 0.0
+	_flood_glow = 0.0
+	_refused_t = 0.0
 	_clear_enemies()
 	for link in net.links:
 		(link as NetLink).state = NetLink.State.DOWN
@@ -281,6 +305,17 @@ func end() -> void:
 		node.queue_free()
 	_hud = null
 	_lines = null
+	_rider = null
+	_sfx = null
+	_sfx_pool.clear()
+	_sfx_idx = 0
+	_marks.clear()
+	_port_block = -1
+	_board_t = 0.0
+	_board_link = -1
+	_flood_t = 0.0
+	_flood_glow = 0.0
+	events.clear()
 	clear()
 	ended.emit()
 
@@ -374,9 +409,12 @@ func standing() -> int:
 
 func _move_spawns(i: int) -> void:
 	var spots := net.spots(i)
-	if player != null and is_instance_valid(player) and player.has_method("set_spawn") and not spots.is_empty():
-		var top := net.top(i)
-		player.set_spawn(Transform3D(Basis.IDENTITY, top + Vector3.UP * 0.95))
+	if player != null and is_instance_valid(player) and player.has_method("set_spawn"):
+		if i == 0:
+			player.set_spawn(Transform3D(Basis(Vector3.UP, net.start_yaw()), net.start_point()))
+		else:
+			var safe := net.safe_point(i, net.top(i))
+			player.set_spawn(Transform3D(Basis.IDENTITY, safe + Vector3.UP * 0.95))
 	var host := get_parent()
 	var markers = host.get_node_or_null("Arena/Spawns") if host != null else null
 	if markers != null and not spots.is_empty():
@@ -458,10 +496,9 @@ func board(li: int) -> bool:
 		return false
 	if not link.forward or not link.boardable():
 		return false  # a wrong way is ridden only when a stale route sends a packet down it
-		return false
 	var stale := _stale_on(from_id)
 	if stale != null and link.forward and link.from_id == from_id and NetBook.STALE_TO.has(from_id):
-		var wrong := NetBook.link_between(from_id, NetBook.STALE_TO[from_id])
+		var wrong := NetBook.stale_link_from(from_id)
 		if wrong >= 0 and (net.links[wrong] as NetLink).boardable():
 			var art = stale.art_node()
 			if art != null:
@@ -472,7 +509,12 @@ func board(li: int) -> bool:
 			li = wrong
 			link = net.links[li]
 	var to_id := link.other(from_id)
-	ride = {"link": li, "from": from_id, "to": to_id, "dir": 1.0 if link.from_id == from_id else -1.0, "u": 0.0, "burst": 0.0, "bursts": 0, "held": false, "warned": link.unstable(), "start": _clock}
+	var yaw_delta := 0.0
+	var dir := 1.0 if link.from_id == from_id else -1.0
+	if player != null and is_instance_valid(player):
+		var to := link.at(1.0 if dir > 0.0 else 0.0) - player.global_position
+		yaw_delta = angle_difference(player.rotation.y, atan2(-to.x, -to.z))
+	ride = {"link": li, "from": from_id, "to": to_id, "dir": dir, "u": 0.0, "burst": 0.0, "bursts": 0, "slip": 0.0, "held": false, "warned": link.unstable(), "start": _clock, "yaw_delta": yaw_delta, "yaw_done": 0.0}
 	_hop_start = _clock
 	_board_t = 0.0
 	_board_link = -1
@@ -480,8 +522,6 @@ func board(li: int) -> bool:
 		if "riding" in player:
 			player.riding = true
 		player.velocity = Vector3.ZERO
-		var to := link.at(1.0 if ride["dir"] > 0.0 else 0.0) - player.global_position
-		player.rotation.y = atan2(-to.x, -to.z)
 	stats["rides"] = int(stats["rides"]) + 1
 	_enter("ride")
 	_note("ride", "%s -> %s  %s" % [from_id, to_id, NetBook.PROTOCOLS[link.proto]["label"]])
@@ -540,8 +580,27 @@ func _step_ride(delta: float) -> void:
 		var stop := tu - MITM_HOLD_M / link.length_m
 		if float(ride["u"]) <= stop + 0.0001:
 			hold_at = minf(hold_at, stop)
-	var speed := BURST_SPEED if float(ride["burst"]) > 0.0 else RIDE_SPEED
-	ride["burst"] = maxf(float(ride["burst"]) - delta, 0.0)
+	var burst_left := float(ride["burst"])
+	var slip_left := float(ride.get("slip", 0.0))
+	var speed := RIDE_SPEED
+	if burst_left > 0.0:
+		speed = BURST_SPEED
+		var next_burst := maxf(burst_left - delta, 0.0)
+		ride["burst"] = next_burst
+		if next_burst <= 0.0 and link.unstable():
+			var past_tear := (lu > link.tear_u) if float(ride["dir"]) > 0.0 else (lu < link.tear_u)
+			if past_tear:
+				ride["slip"] = SLIP_S
+	elif slip_left > 0.0:
+		speed = lerpf(RIDE_SPEED, SLIP_SPEED, clampf(slip_left / SLIP_S, 0.0, 1.0))
+		ride["slip"] = maxf(slip_left - delta, 0.0)
+	if player != null and is_instance_valid(player):
+		var yd := float(ride.get("yaw_delta", 0.0))
+		var ydone := float(ride.get("yaw_done", 1.0))
+		if absf(yd) > 0.0001 and ydone < 1.0:
+			var ynext := minf(ydone + delta / YAW_SLERP_S, 1.0)
+			player.rotation.y += yd * (ynext - ydone)
+			ride["yaw_done"] = ynext
 	var next := float(ride["u"]) + speed * delta / link.length_m
 	if next >= hold_at:
 		next = maxf(hold_at, float(ride["u"]))
@@ -554,7 +613,7 @@ func _step_ride(delta: float) -> void:
 	ride["u"] = minf(next, 1.0)
 	_place_rider(link)
 	if player != null and is_instance_valid(player) and "ride_kick" in player:
-		player.ride_kick = 0.0 if held else (22.0 if float(ride["burst"]) > 0.0 else 12.0)
+		player.ride_kick = 0.0 if held else (22.0 if float(ride["burst"]) > 0.0 else (16.0 if float(ride.get("slip", 0.0)) > 0.0 else 12.0))
 	if float(ride["u"]) >= 1.0:
 		_land()
 
@@ -562,10 +621,11 @@ func _step_ride(delta: float) -> void:
 func _place_rider(link: NetLink) -> void:
 	if player == null or not is_instance_valid(player):
 		return
-	var at := link.at(ride_link_u())
+	var lu := ride_link_u()
+	var at := link.at(lu)
 	player.global_position = at + Vector3.UP * RIDE_STAND
 	player.velocity = Vector3.ZERO
-	if _rider == null:
+	if _rider == null or not is_instance_valid(_rider):
 		_rider = MeshInstance3D.new()
 		_rider.name = "RiddenPacket"
 		var box := BoxMesh.new()
@@ -578,10 +638,17 @@ func _place_rider(link: NetLink) -> void:
 		_rider.top_level = true
 		add_child(_rider)
 	var mat2 := _rider.material_override as ShaderMaterial
-	mat2.set_shader_parameter("single", NetBook.color_of(link.proto).lerp(Color.WHITE, 0.2))
-	mat2.set_shader_parameter("boost", 1.6 if float(ride["burst"]) > 0.0 else 1.0)
+	var bursting := float(ride["burst"]) > 0.0
+	mat2.set_shader_parameter("single", NetBook.color_of(link.proto) * 0.85)
+	mat2.set_shader_parameter("boost", 0.44 if bursting else 0.28)
 	_rider.visible = true
-	_rider.global_transform = Transform3D(Basis.looking_at(link.way(ride_link_u()) * float(ride["dir"]), Vector3.UP) * Basis.from_scale(RIDER_SLAB), at + Vector3.UP * 0.32)
+	var dir_f := float(ride["dir"])
+	var fwd := link.way(lu) * dir_f
+	var ahead := link.way(clampf(lu + 0.04 * dir_f, 0.0, 1.0)) * dir_f
+	var curve_turn := clampf(fwd.cross(ahead).y * 3.5, -0.22, 0.22)
+	var bob := sin(_clock * 11.0) * 0.025
+	var basis := Basis.looking_at(fwd, Vector3.UP) * Basis(Vector3.FORWARD, curve_turn)
+	_rider.global_transform = Transform3D(basis * Basis.from_scale(RIDER_SLAB), at + Vector3.UP * (0.32 + bob))
 
 
 ## The far port reached: the player stepped off onto it, and on into the island.
@@ -595,9 +662,10 @@ func _land() -> void:
 	var inward := (net.top(i) - at)
 	inward.y = 0.0
 	inward = inward.normalized() if inward.length_squared() > 0.001 else Vector3.FORWARD
+	var land_at := net.safe_point(i, at + inward * 2.6)
 	_let_go()
 	if player != null and is_instance_valid(player):
-		player.global_position = at + inward * 2.6 + Vector3.UP * 0.95
+		player.global_position = land_at + Vector3.UP * 0.95
 		player.velocity = inward * 5.0
 	_port_block = li
 	if warned:
@@ -636,7 +704,9 @@ func _retransmit() -> void:
 		var p := net.port(back_port, net.islands[i]["id"])
 		var inward := net.top(i) - p
 		inward.y = 0.0
-		to = p + inward.normalized() * 3.0
+		if inward.length_squared() > 0.001:
+			to = p + inward.normalized() * 3.0
+	to = net.safe_point(i, to)
 	if player != null and is_instance_valid(player):
 		if player.has_method("respawn_at"):
 			player.respawn_at(to + Vector3.UP * 0.95)
@@ -689,8 +759,8 @@ func _stale_spot(i: int) -> Vector3:
 	var p := net.port(f, id) if f >= 0 else net.top(i)
 	var inward := net.top(i) - p
 	inward.y = 0.0
-	inward = inward.normalized()
-	return p + inward * 3.6 + Vector3(inward.z, 0.0, -inward.x) * 2.6
+	inward = inward.normalized() if inward.length_squared() > 0.001 else Vector3.FORWARD
+	return net.safe_point(i, p + inward * 3.6 + Vector3(inward.z, 0.0, -inward.x) * 2.6)
 
 
 func _spawn_mitm(li: int) -> void:
@@ -755,6 +825,10 @@ func _spawn(kind: String, at: Vector3, slot: String, island: String, link: int, 
 		dummy.brain.relentless = kind == "rogue" or kind == "zombie"  # walkers keep their feet on a deck: never off its edge
 	dummy.downed.connect(_on_downed)
 	enemies.append({"body": dummy, "kind": kind, "island": island, "link": link, "u": u, "dup": dup})
+	if kind == "stale" and island != "" and net != null:
+		var f := NetBook.forward_from(island)
+		if f >= 0:
+			(net.links[f] as NetLink).stale = true
 	spawned.emit(dummy)
 	_forget()
 	return dummy
@@ -781,9 +855,15 @@ func _on_downed(dummy: Node3D) -> void:
 			"mitm":
 				var link: NetLink = net.links[int(e["link"])]
 				link.tap_u = -1.0
+				link.ensure_grace(_clock, MITM_GRACE_S)
 				_note("mitm", "the man in the middle is down: %s -> %s clean" % [link.from_id, link.to_id])
 			"stale":
-				_note("stale", "stale route flushed at %s" % e["island"])
+				var isl_id := str(e["island"])
+				if net != null and _stale_on(isl_id) == null:
+					var f := NetBook.forward_from(isl_id)
+					if f >= 0:
+						(net.links[f] as NetLink).stale = false
+				_note("stale", "stale route flushed at %s" % isl_id)
 			"flood":
 				_note("done", "SYN flood down: %s reached" % NetBook.TARGET)
 		break
@@ -836,8 +916,12 @@ func _step_daemons(delta: float) -> void:
 func _step_mitm(e: Dictionary, art, eye: Vector3, delta: float) -> void:
 	var body: Node3D = e["body"]
 	var t := float(e.get("t", 0.0))
+	var dir_runs := director != null and is_instance_valid(director) and director.runs()
+	var prey_ok: bool = player != null and is_instance_valid(player) and player.get("alive") != false and (not dir_runs or not director.prey_hidden(1))
+	var frost = body.get("frost")
+	var chilled: bool = (frost != null and frost.has_method("frozen") and frost.frozen()) or (dir_runs and director.frozen(1))
 	var free: bool = body.brain == null or body.brain.flown_frame == Engine.get_physics_frames()
-	var reach_ok := eye.is_finite() and body.global_position.distance_to(eye) <= MITM_REACH and free and _sees(body.global_position, eye)
+	var reach_ok: bool = dir_runs and prey_ok and not chilled and eye.is_finite() and body.global_position.distance_to(eye) <= MITM_REACH and free and _sees(body.global_position, eye)
 	if not reach_ok:
 		e["t"] = 0.0
 		if art != null:
@@ -861,26 +945,34 @@ func _step_mitm(e: Dictionary, art, eye: Vector3, delta: float) -> void:
 
 
 func _step_flood(e: Dictionary, art, delta: float) -> void:
-	_flood_t += delta
 	_flood_glow = maxf(_flood_glow - delta / 1.5, 0.0)
-	if _flood_t >= FLOOD_EVERY_S:
-		_flood_t = 0.0
-		var sent := 0
-		var here := 0
-		for x in enemies:
-			if x["kind"] == "retransmit" and x["island"] == NetBook.TARGET and _alive(x["body"]):
-				here += 1
-		var spots := net.spots(net.island_index(NetBook.TARGET))
-		for n in FLOOD_SENDS:
-			if here + sent >= FLOOD_MOST or spots.is_empty():
-				break
-			var k := int(_clock * 7.0 + n * 5) % spots.size()
-			_spawn("retransmit", spots[k] + Vector3.UP * 1.2, "flood_%d_%d" % [int(_clock), n], NetBook.TARGET, -1, -1.0)
-			sent += 1
-		if sent > 0:
-			_flood_glow = 1.0
-			_note("flood", "SYN flood: %d more retransmitting" % sent)
-			_play("flood")
+	var body = e["body"]
+	var dir_runs := director != null and is_instance_valid(director) and director.runs()
+	var frost = body.get("frost") if is_instance_valid(body) else null
+	var chilled: bool = (frost != null and frost.has_method("frozen") and frost.frozen()) or (dir_runs and director.frozen(1))
+	if dir_runs and not chilled:
+		_flood_t += delta
+		if _flood_t >= FLOOD_EVERY_S:
+			_flood_t = 0.0
+			var sent := 0
+			var here := 0
+			for x in enemies:
+				if x["kind"] == "retransmit" and x["island"] == NetBook.TARGET and is_instance_valid(x["body"]) and (x["body"].is_alive() or x["body"].climbing()):
+					here += 1
+			for d in _dups:
+				if d["island"] == NetBook.TARGET:
+					here += 1
+			var spots := net.spots(net.island_index(NetBook.TARGET))
+			for n in FLOOD_SENDS:
+				if here + sent >= FLOOD_MOST or spots.is_empty():
+					break
+				var k := int(_clock * 7.0 + n * 5) % spots.size()
+				_spawn("retransmit", spots[k] + Vector3.UP * 1.2, "flood_%d_%d" % [int(_clock), n], NetBook.TARGET, -1, -1.0)
+				sent += 1
+			if sent > 0:
+				_flood_glow = 1.0
+				_note("flood", "SYN flood: %d more retransmitting" % sent)
+				_play("flood")
 	if art != null:
 		art.flood = _flood_glow
 
@@ -903,6 +995,7 @@ func _clear_enemies() -> void:
 	if net != null:
 		for link in net.links:
 			link.tap_u = -1.0
+			link.stale = false
 	_forget()
 
 
@@ -925,10 +1018,13 @@ func _physics_process(delta: float) -> void:
 	if phase != "results":
 		stats["time"] = float(stats.get("time", 0.0)) + delta
 	for link in net.links:
-		var was: int = link.state
-		(link as NetLink).step(delta, _clock)
-		if was != NetLink.State.DROPPED and link.state == NetLink.State.DROPPED and (ride.is_empty() or int(ride["link"]) != link.index):
-			dropped.emit(link.index, false)
+		var l := link as NetLink
+		if not ride.is_empty() and int(ride["link"]) == l.index and bool(ride["held"]) and l.state == NetLink.State.UP:
+			l.delay_drop(delta)
+		var was: int = l.state
+		l.step(delta, _clock)
+		if was != NetLink.State.DROPPED and l.state == NetLink.State.DROPPED and (ride.is_empty() or int(ride["link"]) != l.index):
+			dropped.emit(l.index, false)
 	_step_daemons(delta)
 	match phase:
 		"island":
@@ -1003,17 +1099,36 @@ func _enter(next: String) -> void:
 func again() -> void:
 	if phase != "results":
 		return
-	if player != null and is_instance_valid(player) and player.has_method("respawn_at"):
-		player.respawn_at(net.start_point())
+	var life = get_parent().get_node_or_null("SoloLife") if get_parent() != null else null
+	if life != null and is_instance_valid(life):
+		if life.has_method("reset_for_round"):
+			life.reset_for_round()
+		elif life.has_method("restore"):
+			life.restore()
+	if player != null and is_instance_valid(player):
+		if player.has_method("refill_weapons"):
+			player.refill_weapons()
+		if player.has_method("reset_meter"):
+			player.reset_meter()
+		if player.has_method("respawn_at"):
+			player.respawn_at(net.start_point())
 		player.rotation.y = net.start_yaw()
 	_start_run()
 	_note("again", "again")
 
 
 func _unhandled_input(ev: InputEvent) -> void:
-	if running and phase == "results" and ev.is_action_pressed("ui_accept"):
+	if not running or phase != "results" or ev.is_echo() or not ev.is_action_pressed("ui_accept"):
+		return
+	if get_tree() != null and get_tree().paused:
+		return
+	if player != null and is_instance_valid(player) and player.get("input_blocked") == true:
+		return
+	if not (ev is InputEventAction) and _phase_t < RESULTS_GRACE_S:
+		return
+	if get_viewport() != null:
 		get_viewport().set_input_as_handled()
-		again()
+	again()
 
 
 func _go(label: String) -> void:
@@ -1123,7 +1238,11 @@ func _draw_visor() -> void:
 	for key in _marks.keys():
 		if not live.has(key):
 			var m = _marks[key]
-			if is_instance_valid(m):
+			if str(key).begins_with("e"):
+				_marks.erase(key)
+				if is_instance_valid(m):
+					m.queue_free()
+			elif is_instance_valid(m):
 				m.visible = false
 	_lines.draw(lines, [])
 
@@ -1194,10 +1313,45 @@ func _release_parked() -> void:
 # --- For the HUD and the checks. ---
 
 func _play(id: String) -> void:
-	if _sfx == null or not _sfx.is_inside_tree():
+	if _sfx_pool.is_empty():
 		return
-	_sfx.stream = PacketSound.of(id)
-	_sfx.play()
+	var pick: AudioStreamPlayer = null
+	for p in _sfx_pool:
+		if is_instance_valid(p) and p.is_inside_tree() and not p.playing:
+			pick = p
+			break
+	if pick == null:
+		for k in _sfx_pool.size():
+			var idx := (_sfx_idx + k) % _sfx_pool.size()
+			var p := _sfx_pool[idx]
+			if is_instance_valid(p) and p.is_inside_tree():
+				pick = p
+				_sfx_idx = (idx + 1) % _sfx_pool.size()
+				break
+	if pick == null:
+		return
+	pick.stream = PacketSound.of(id)
+	pick.play()
+
+
+## 0..1 handshake progress while standing on a boardable port facing out along its link.
+func board_progress() -> float:
+	if not running or _board_link < 0 or _board_t <= 0.0:
+		return 0.0
+	return clampf(_board_t / BOARD_S, 0.0, 1.0)
+
+
+## Quiet hint when standing on a boardable port facing back into the island.
+func port_hint() -> String:
+	if not running or phase == "ride" or phase == "fall" or phase == "results" or net == null or not _can_act():
+		return ""
+	var li := port_under()
+	if li < 0 or li == _port_block:
+		return ""
+	var link: NetLink = net.links[li]
+	if link.boardable() and not facing_out(li):
+		return "face link to board -> %s" % link.other(net.islands[at_island]["id"])
+	return ""
 
 
 func _note(kind: String, text: String) -> void:

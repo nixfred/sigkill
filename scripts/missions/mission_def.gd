@@ -768,6 +768,9 @@ func _wave_problems(objective_ids: PackedStringArray, log_ids: PackedStringArray
 				for weapon in only:
 					if not weapon_ids.has(str(weapon)):
 						out.append("%s: wave %s is reached only by \"%s\", which is no weapon" % [id, wid, weapon])
+			var only_on := str(w.get("only_on", ""))
+			if only_on != "" and not trigger_ok(only_on, objective_ids, log_ids, ids):
+				out.append("%s: wave %s opens only on \"%s\"" % [id, wid, only_on])
 			if str(w.get("sheds", "")) != "":
 				var child := _wave_of(str(w["sheds"]))
 				if child.get("kind") != "swarm" or str(child.get("by", "")) != wid:
@@ -786,7 +789,7 @@ func _wave_problems(objective_ids: PackedStringArray, log_ids: PackedStringArray
 					if w.has(key):
 						out.append("%s: wave %s has %s but sheds nothing" % [id, wid, key])
 		else:
-			for key in ["only", "sheds", "shed_every", "shed_standing", "sheds_on"]:
+			for key in ["only", "only_on", "sheds", "shed_every", "shed_standing", "sheds_on"]:
 				if w.has(key):
 					out.append("%s: wave %s has %s, but only a shell does" % [id, wid, key])
 		var from = w.get("from", [])

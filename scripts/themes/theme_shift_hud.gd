@@ -7,7 +7,7 @@ extends CanvasLayer
 ## the grade (scripts/themes/theme_grade.gd), which puts it in the theme with everything else. Reads only the mode.
 
 const Palette = preload("res://scripts/palette.gd")
-const PANEL_AT := Vector2(16, 98)
+const PANEL_AT := Vector2(16, 120)
 const PANEL_W := 400.0
 const COMPACT_W := 1280.0
 const LINE := 17.0
@@ -109,8 +109,12 @@ func _draw_view() -> void:
 func _draw_panel(v: Control, compact: bool) -> void:
 	var main := lines()
 	var notes: Array = mode.events.slice(maxi(mode.events.size() - (1 if compact else 3), 0))
+	var look := mode.look_of(mode.theme)
+	var light := look.light
 	var accent := Palette.TEAL
-	var h := 30.0 + LINE * (main.size() - 1) + 8.0 + SWATCH + 10.0 + LINE * notes.size() + 14.0
+	var warn_col := Palette.CRIMSON if light else Palette.HOSTILE_AMBER
+	var has_bar := mode.phase == "fight" or mode.phase == "ambush"
+	var h := 30.0 + LINE * (main.size() - 1) + (6.0 if has_bar else 0.0) + 12.0 + SWATCH + 10.0 + LINE * notes.size() + 14.0
 	var rect := Rect2(PANEL_AT, Vector2(PANEL_W, h))
 	v.draw_rect(rect, Color(Palette.VOID, ALPHA))
 	v.draw_rect(Rect2(rect.position, Vector2(3, h)), accent)
@@ -121,7 +125,7 @@ func _draw_panel(v: Control, compact: bool) -> void:
 	v.draw_string(_font, Vector2(x, y), TITLE, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, accent)
 	var real := ThemeShift.layer == "real"
 	var chip := REAL if real else DEMO
-	var chip_c := Palette.HOSTILE_AMBER if real else Palette.MINT
+	var chip_c := warn_col if real else Palette.MINT
 	var cw := _font.get_string_size(chip, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 12.0
 	var cx := PANEL_AT.x + PANEL_W - cw - 12.0
 	v.draw_rect(Rect2(cx, y - 13, cw, 16), Color(chip_c, 0.16))
@@ -130,16 +134,19 @@ func _draw_panel(v: Control, compact: bool) -> void:
 	for i in range(1, main.size()):
 		y += LINE + (4.0 if i == 1 else 0.0)
 		var size := 20 if i == 1 else 13
-		var colour := Palette.FLASH if i == 1 else (Palette.HOSTILE_AMBER if main[i].begins_with("SHIFTING") or main[i].begins_with("AMBUSH") else Palette.MINT)
+		var is_phase := main[i].begins_with("FIGHT") or main[i].begins_with("AMBUSH")
+		var colour := Palette.FLASH if i == 1 else (warn_col if main[i].begins_with("SHIFTING") or main[i].begins_with("AMBUSH") else Palette.MINT)
 		v.draw_string(_font, Vector2(x, y), main[i], HORIZONTAL_ALIGNMENT_LEFT, PANEL_W - 24, size, colour)
-	# The theme's time as a bar under the phase line.
-	if mode.phase == "fight" or mode.phase == "ambush":
-		var whole := ThemeShift.fight_s if mode.phase == "fight" else ThemeShift.ambush_s
-		var k := clampf(mode.time_left() / maxf(whole, 0.01), 0.0, 1.0)
-		v.draw_rect(Rect2(x, y + 5, (PANEL_W - 28) * k, 2), Color(accent, 0.8))
-	# The theme's sixteen colours, a terminal's colour test.
+		# The theme's time as a bar immediately under the FIGHT/AMBUSH phase row.
+		if has_bar and is_phase:
+			var whole := ThemeShift.fight_s if mode.phase == "fight" else ThemeShift.ambush_s
+			var k := clampf(mode.time_left() / maxf(whole, 0.01), 0.0, 1.0)
+			v.draw_rect(Rect2(x, y + 5.0, PANEL_W - 28.0, 2.0), Color(accent, 0.22))
+			v.draw_rect(Rect2(x, y + 5.0, (PANEL_W - 28.0) * k, 2.0), Color(warn_col if mode.phase == "ambush" else accent, 0.9))
+			y += 6.0
+	# The theme's sixteen colours, using canonical pre-grade sources so ThemeGrade lands cleanly on each swatch.
 	y += 10.0
-	var sw := mode.look_of(mode.theme).swatches()
+	var sw := look.swatch_sources()
 	var step := (PANEL_W - 28) / float(sw.size())
 	for i in sw.size():
 		v.draw_rect(Rect2(x + step * i, y, step - 2.0, SWATCH), sw[i])
@@ -149,7 +156,7 @@ func _draw_panel(v: Control, compact: bool) -> void:
 	for e in notes:
 		y += LINE
 		var age: float = mode.clock() - float(e["t"])
-		v.draw_string(_font, Vector2(x, y), str(e["text"]), HORIZONTAL_ALIGNMENT_LEFT, PANEL_W - 24, 12, Color(Palette.MINT, clampf(1.2 - age / 12.0, 0.4, 1.0)))
+		v.draw_string(_font, Vector2(x, y), str(e["text"]), HORIZONTAL_ALIGNMENT_LEFT, PANEL_W - 24, 12, Color(Palette.MINT, clampf(1.2 - age / 12.0, 0.68, 1.0)))
 
 
 ## The shift: the line typing itself, then the new theme's name, its colours printing across the top.
@@ -169,8 +176,8 @@ func _draw_banner(v: Control, compact: bool) -> void:
 	if t < ThemeShift.TYPE_S:
 		return
 	var u := t - ThemeShift.TYPE_S
-	# The colour test across the top, block by block.
-	var sw := mode.look_of(to).swatches()
+	# The colour test across the top, block by block (using pre-grade swatch sources so Latte never inverts).
+	var sw := mode.look_of(to).swatch_sources()
 	var shown := clampi(int(sw.size() * u / STRIP_S) + 1, 0, sw.size())
 	var bw := v.size.x / float(sw.size())
 	for i in shown:
@@ -181,11 +188,13 @@ func _draw_banner(v: Control, compact: bool) -> void:
 	var nw := _font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, huge).x
 	var na := Vector2((v.size.x - nw) * 0.5, at.y + huge + 28)
 	var fade := clampf(u / 0.25, 0.0, 1.0)
-	v.draw_string(_font, na + Vector2(4, 4), name, HORIZONTAL_ALIGNMENT_LEFT, -1, huge, Color(Palette.VOID, 0.8 * fade))
-	v.draw_string(_font, na, name, HORIZONTAL_ALIGNMENT_LEFT, -1, huge, Color(Palette.TEAL.lerp(Color.WHITE, 0.2), fade))
 	var p := mode.look_of(to).palette
 	var credit := "colours: %s   %s" % [p.inspired_by, str(ThemeBook.WORLDS.get(to, ThemeBook.WORLDS[ThemeBook.YOURS])["motto"])]
 	var cw := _font.get_string_size(credit, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+	var scrim_w := maxf(nw, cw) + 40.0
+	v.draw_rect(Rect2((v.size.x - scrim_w) * 0.5, na.y - huge - 6.0, scrim_w, huge + 52.0), Color(Palette.VOID, 0.72 * fade))
+	v.draw_string(_font, na + Vector2(4, 4), name, HORIZONTAL_ALIGNMENT_LEFT, -1, huge, Color(Palette.VOID, 0.8 * fade))
+	v.draw_string(_font, na, name, HORIZONTAL_ALIGNMENT_LEFT, -1, huge, Color(Palette.TEAL.lerp(Color.WHITE, 0.2), fade))
 	v.draw_string(_font, Vector2((v.size.x - cw) * 0.5, na.y + 30), credit, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(Palette.MINT, fade))
 
 
@@ -199,7 +208,9 @@ func _draw_results(v: Control) -> void:
 	w += 48.0
 	var h := 70.0 + lh * rows.size() + 40.0
 	var at := Vector2((v.size.x - w) * 0.5, (v.size.y - h) * 0.5)
-	v.draw_rect(Rect2(at, Vector2(w, h)), Color(Palette.VOID, 0.86))
+	var light := mode.look_of(mode.theme).light
+	var prompt_col := Palette.CRIMSON if light else Palette.HOSTILE_AMBER
+	v.draw_rect(Rect2(at, Vector2(w, h)), Color(Palette.VOID, 0.88))
 	v.draw_rect(Rect2(at, Vector2(w, 3)), Palette.TEAL)
 	v.draw_string(_font, at + Vector2(24, 40), "THEME SHIFT COMPLETE", HORIZONTAL_ALIGNMENT_LEFT, -1, size + 10, Palette.TEAL)
 	var y := at.y + 74.0
@@ -209,4 +220,4 @@ func _draw_results(v: Control) -> void:
 			v.draw_rect(Rect2(at.x + 24, y - size - 4, w - 48, 1), Color(Palette.TEAL, 0.5))
 		v.draw_string(_font, Vector2(at.x + 24, y), rows[i], HORIZONTAL_ALIGNMENT_LEFT, -1, size, colour)
 		y += lh
-	v.draw_string(_font, Vector2(at.x + 24, y + 14), "[Enter] run it again    [Esc] menu", HORIZONTAL_ALIGNMENT_LEFT, -1, size - 2, Palette.HOSTILE_AMBER)
+	v.draw_string(_font, Vector2(at.x + 24, y + 14), "[Enter / A] run it again    [Esc / B] menu", HORIZONTAL_ALIGNMENT_LEFT, -1, size - 2, prompt_col)

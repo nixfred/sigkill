@@ -23,14 +23,16 @@ void fragment() {
 	}
 	float angle = atan(p.y, p.x);
 	// The well: darker toward the middle, nothing at the reach.
-	float dark = well * pow(1.0 - smoothstep(0.0, 0.85, r), 1.6);
+	float dark = well * pow(max(1.0 - smoothstep(0.0, 0.85, r), 0.0), 1.6);
 	// The reach: thin dashes round the ring, drifting round as the hole turns.
 	float dash = step(0.55, fract(angle * 48.0 / 6.2831853 + flow * 0.35));
-	float edge = exp(-pow((r - 0.988) / 0.0035, 2.0)) * dash * 0.8;
+	float edge_d = (r - 0.988) / 0.0035;
+	float edge = exp(-(edge_d * edge_d)) * dash * 0.8;
 	// Faint dashes flowing in across the well, on spokes.
 	float spoke = step(0.92, fract(angle * 24.0 / 6.2831853));
 	float flowing = spoke * smoothstep(0.7, 1.0, fract(r * 6.0 + flow * 1.2)) * smoothstep(horizon, horizon + 0.15, r) * (1.0 - smoothstep(0.8, 0.95, r));
-	float line = exp(-pow((r - horizon) / 0.005, 2.0)) * 0.35;
+	float line_d = (r - horizon) / 0.005;
+	float line = exp(-(line_d * line_d)) * 0.35;
 	float light = edge + flowing * 0.4 + line;
 	vec3 color = mix(body_color.rgb, hot_color.rgb, line) * energy;
 	ALBEDO = color * light / max(light + dark, 0.0001);

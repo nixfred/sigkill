@@ -31,13 +31,13 @@ void fragment() {
 		float most = max(a.x, max(a.y, a.z));
 		float least = min(a.x, min(a.y, a.z));
 		float middle = a.x + a.y + a.z - most - least;
-		float edge = pow(middle, 7.0);
+		float edge = pow(max(middle, 0.0), 7.0);
 		vec3 base = mix(tint, hot, clamp(custom.r, 0.0, 1.0));
 		rgb = base * (0.28 + 2.2 * edge) * custom.g * energy;
 	} else {
-		float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));
-		float core = pow(facing, 8.0);
-		float sheath = pow(facing, 1.5);
+		float facing = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+		float core = pow(max(facing, 0.0), 8.0);
+		float sheath = pow(max(facing, 0.0), 1.5);
 		float bands = 0.75 + 0.25 * sin(local.y * 60.0 - clock * 90.0);
 		rgb = (hot * core * 3.0 + beam_color * sheath * 1.2 * bands) * (1.0 - fade) * energy;
 	}

@@ -9,10 +9,12 @@ extends Control
 
 const Palette = preload("res://scripts/palette.gd")
 const WeaponDefScript = preload("res://scripts/weapons/weapon_def.gd")
+const GrepLock = preload("res://scripts/weapons/grep_lock.gd")
 
 var mode: CoopHunt = null
 var seat := 1
 var _hit := 0.0
+var _refused := 0.0
 var _clock := 0.0
 
 
@@ -20,13 +22,22 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var p = _me()
-	if p != null and p.has_signal("shot_fired"):
-		p.shot_fired.connect(_on_shot)
+	if p != null:
+		if p.has_signal("shot_fired"):
+			p.shot_fired.connect(_on_shot)
+		if p.has_signal("shot_refused"):
+			p.shot_refused.connect(_on_refused)
 
 
 func _on_shot(hit: bool) -> void:
 	if hit:
 		_hit = 0.22
+		_refused = 0.0
+
+
+func _on_refused() -> void:
+	_refused = 0.24
+	_hit = 0.0
 
 
 func _me():
@@ -38,6 +49,7 @@ func _me():
 func _process(delta: float) -> void:
 	_clock += delta
 	_hit = maxf(_hit - delta, 0.0)
+	_refused = maxf(_refused - delta, 0.0)
 	queue_redraw()
 
 
@@ -88,9 +100,12 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2(8.0 * k, ly - fs2 * 0.95), Vector2(font.get_string_size(left, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2).x + 10.0 * k, fs2 * 1.25)), Color(0, 0, 0, 0.42))
 	draw_string(font, Vector2(13.0 * k, ly), left, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, Color(hi, 0.92))
 	if st == "up":
+		_grep(k, font, p)
 		_crosshair(mid, k, hue, hi, p)
+		_charge(mid, k, font, p)
 	_health(k, hue, hi, font)
 	_weapon(k, hi, font, p)
+	_help(k, hi, font)
 	_partner(k, font)
 	if seat == 1 and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and st == "up" and not p.get("input_blocked"):
 		_banner(mid + Vector2(0, -90.0 * k), "[ click to engage ]", int(26 * k), hi, font)
@@ -116,6 +131,83 @@ func _crosshair(mid: Vector2, k: float, hue: Color, hi: Color, p) -> void:
 		for d in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
 			var n := (d as Vector2).normalized()
 			draw_line(mid + n * 10.0 * k, mid + n * 20.0 * k, Color(1, 1, 1, a), w)
+	elif _refused > 0.0:
+		var a := _refused / 0.24
+		var rc := Color(0.85, 0.9, 0.95, a)
+		for d in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
+			var n := (d as Vector2).normalized()
+			draw_line(mid + n * 7.0 * k, mid + n * 16.0 * k, rc, w + 0.5)
+
+
+## Active wind-up gauge for charge weapons (rm -rf, kill -9) directly under the tile's crosshair.
+func _charge(mid: Vector2, k: float, font: Font, p) -> void:
+	if not p.has_method("is_charging") or not p.is_charging():
+		return
+	var prog: float = clampf(float(p.charge_progress()), 0.0, 1.0) if p.has_method("charge_progress") else 0.0
+	var inv = p.get("inventory")
+	var def: WeaponDefScript = inv.def() if inv != null else null
+	var bw := 110.0 * k
+	var bh := 6.0 * k
+	var bar := Rect2(mid + Vector2(-bw * 0.5, 28.0 * k), Vector2(bw, bh))
+	var col: Color = def.skin_beam() if def != null else Palette.FLASH
+	draw_rect(bar.grow(1.5), Color(0, 0, 0, 0.72))
+	draw_rect(Rect2(bar.position, Vector2(bar.size.x * prog, bar.size.y)), col)
+	if def != null and def.charge_prompt != "":
+		var shown := clampi(ceili(prog * def.charge_prompt.length()), 1, def.charge_prompt.length())
+		var txt: String = def.charge_prompt.left(shown)
+		var fs := int(round(12.0 * k))
+		var tw := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		draw_string(font, mid + Vector2(-tw * 0.5, 48.0 * k), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+
+
+## Compact per-tile grep lock-on brackets projected through this tile's own camera.
+func _grep(k: float, font: Font, p) -> void:
+	if mode == null or mode.screen == null:
+		return
+	var inv = p.get("inventory")
+	var def: WeaponDefScript = inv.def() if inv != null else null
+	var lock: GrepLock = p.get("grep") if def != null else null
+	if def == null or not def.is_seeker() or lock == null:
+		return
+	var cam := mode.screen.camera(seat)
+	if cam == null:
+		return
+	var col: Color = def.skin_body()
+	var beam: Color = def.skin_beam()
+	var line_w := maxf(1.2, 1.6 * k)
+	var tag_fs := maxi(int(round(11.0 * k)), 9)
+	for m in lock.marks:
+		_draw_grep_box(cam, m["target"], def.bracket_marked_px * k, true, col, line_w, font, tag_fs)
+	if lock.locking != null:
+		var half: float = lerpf(def.bracket_open_px, def.bracket_marked_px, lock.progress()) * k
+		_draw_grep_box(cam, lock.locking, half, false, col, line_w, font, tag_fs)
+	var count_txt := "grep -c: %d" % lock.count()
+	var cfs := maxi(int(round(13.0 * k)), 10)
+	var cw := font.get_string_size(count_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, cfs).x
+	var at := Vector2(size.x * 0.5 - cw * 0.5, size.y * 0.5 + 34.0 * k)
+	draw_rect(Rect2(at + Vector2(-5.0 * k, -cfs * 0.9), Vector2(cw + 10.0 * k, cfs * 1.2)), Color(0, 0, 0, 0.52))
+	draw_string(font, at, count_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, cfs, beam)
+
+
+## `target` untyped: a mark's target may have been freed since.
+func _draw_grep_box(cam: Camera3D, target, half: float, marked: bool, col: Color, line_w: float, font: Font, tag_fs: int) -> void:
+	if not GrepLock.alive(target):
+		return
+	var at := GrepLock.point_of(target)
+	if cam.is_position_behind(at):
+		return
+	var middle := cam.unproject_position(at)
+	if not Rect2(Vector2(-half, -half), size + Vector2(half, half) * 2.0).has_point(middle):
+		return
+	var r := Rect2(middle - Vector2(half, half), Vector2(half, half) * 2.0)
+	var arm := r.size.x * 0.35
+	for corner in [r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)]:
+		var sx := 1.0 if corner.x == r.position.x else -1.0
+		var sy := 1.0 if corner.y == r.position.y else -1.0
+		draw_line(corner, corner + Vector2(arm * sx, 0.0), col, line_w)
+		draw_line(corner, corner + Vector2(0.0, arm * sy), col, line_w)
+	if marked:
+		draw_string(font, Vector2(r.position.x, r.position.y - 4.0), "match", HORIZONTAL_ALIGNMENT_LEFT, -1, tag_fs, col)
 
 
 func _health(k: float, hue: Color, hi: Color, font: Font) -> void:
@@ -143,35 +235,175 @@ func _health(k: float, hue: Color, hi: Color, font: Font) -> void:
 		draw_string(font, at + Vector2(cells * (cw + 3.0 * k) + 8.0 * k, ch), "protected", HORIZONTAL_ALIGNMENT_LEFT, -1, int(13 * k), Color(hi, 0.7))
 
 
-func _weapon(k: float, hi: Color, font: Font, p) -> void:
+## The formatted weapon readout for this seat (also read by tests).
+func weapon_line() -> String:
+	var p = _me()
+	if p == null or not is_instance_valid(p):
+		return ""
+	var info := _weapon_info(p)
+	return str(info.get("line", ""))
+
+
+func _weapon_info(p) -> Dictionary:
 	var inv = p.get("inventory")
 	if inv == null:
-		return
-	var def = inv.def()
+		return {}
+	var def: WeaponDefScript = inv.def()
 	if def == null:
-		return
+		return {}
 	var line := ""
+	var bar_share := -1.0
+	var bar_color: Color = CoopScreen.COLOR_HI[seat]
+	var warn := false
 	var mag: int = inv.mags[inv.current]
 	var reserve: int = inv.reserves[inv.current]
 	if def.is_ult():
-		line = "%s  %s" % [def.short_name, "READY" if inv.meter_ready() else "%d%%" % floori(inv.meter_share() * 100.0)]
+		var ready: bool = inv.meter_ready()
+		line = "%s  %s" % [def.short_name, "READY" if ready else "%d%%" % floori(inv.meter_share() * 100.0)]
+		bar_share = inv.meter_share()
+		bar_color = def.skin_beam()
 	elif def.is_thrown():
 		line = "%s  x%d" % [def.short_name, mag]
+		if def.charges_tuning() != null and mag < def.magazine_size:
+			bar_share = inv.recharge_share(inv.current)
+			bar_color = Palette.HOSTILE_AMBER if mag <= 0 else def.skin_beam()
+			warn = mag <= 0
+	elif def.is_ping():
+		var wait: float = inv.cooldowns[inv.current]
+		line = "%s  %.1fs" % [def.short_name, wait] if wait > 0.0 else "%s  ready" % def.short_name
+		bar_share = float(p.ping_ready()) if p.has_method("ping_ready") else (0.0 if wait > 0.0 else 1.0)
+		bar_color = def.skin_beam() if bar_share >= 1.0 else def.skin_body()
+	elif def.is_freeze() and inv.coolant(inv.current) != null:
+		var tank = inv.coolant(inv.current)
+		warn = bool(tank.venting)
+		line = "%s  VENTING" % def.short_name if warn else "%s  %d%%" % [def.short_name, roundi(tank.share() * 100.0)]
+		bar_share = float(tank.share())
+		bar_color = Palette.HOSTILE_AMBER if warn else def.skin_beam()
+	elif def.is_chain() and inv.buffer(inv.current) != null:
+		var pipe = inv.buffer(inv.current)
+		warn = bool(pipe.blocked)
+		line = "%s  BLOCKED" % def.short_name if warn else "%s  %dK/%dK" % [def.short_name, ceili(pipe.fill - 0.001), roundi(pipe.full())]
+		bar_share = float(pipe.share())
+		bar_color = Palette.HOSTILE_AMBER if warn else def.skin_beam()
+	elif def.is_mine() and p.has_method("crontab_count"):
+		var count: int = int(p.crontab_count())
+		line = "%s  %d/%d" % [def.short_name, count, def.crontab_limit]
+		bar_share = clampf(float(count) / maxf(float(def.crontab_limit), 1.0), 0.0, 1.0)
+		bar_color = def.skin_body()
 	elif not def.has_magazine():
 		line = "%s  inf" % def.short_name
 	else:
 		line = "%s  %d / %s" % [def.short_name, mag, "inf" if reserve == WeaponDefScript.INFINITE else str(reserve)]
+		warn = mag <= 0
 	if inv.is_reloading():
 		line += "  reloading"
-	var fs := int(round(20.0 * k))
+		bar_share = float(inv.reload_progress())
+		bar_color = Palette.TEAL
+	var cycle := ""
+	var n: int = inv.slot_count()
+	if n >= 3:
+		var prev_i := posmod(inv.current - 1, n)
+		var next_i := posmod(inv.current + 1, n)
+		cycle = "< %s | %s | %s >" % [inv.defs[prev_i].short_name, def.short_name, inv.defs[next_i].short_name]
+	return {"line": line, "bar": bar_share, "bar_color": bar_color, "warn": warn, "cycle": cycle}
+
+
+func _weapon(k: float, hi: Color, font: Font, p) -> void:
+	var info := _weapon_info(p)
+	if info.is_empty():
+		return
+	var line: String = info["line"]
+	var fs := int(round(19.0 * k))
 	var w := font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 	var at := Vector2(size.x - w - 16.0 * k, size.y - 16.0 * k)
-	draw_rect(Rect2(at + Vector2(-6.0 * k, -fs), Vector2(w + 12.0 * k, fs * 1.3)), Color(0, 0, 0, 0.45))
-	draw_string(font, at, line, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, hi)
+	var text_col := Palette.HOSTILE_AMBER if bool(info["warn"]) else hi
+	draw_rect(Rect2(at + Vector2(-6.0 * k, -fs), Vector2(w + 12.0 * k, fs * 1.3)), Color(0, 0, 0, 0.52))
+	draw_string(font, at, line, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, text_col)
+	var bar_share := float(info["bar"])
+	var top_y := at.y - fs - 4.0 * k
+	if bar_share >= 0.0:
+		var bw := maxf(w + 12.0 * k, 110.0 * k)
+		var bar := Rect2(Vector2(size.x - bw - 10.0 * k, top_y - 6.0 * k), Vector2(bw, 5.0 * k))
+		draw_rect(bar, Color(0, 0, 0, 0.65))
+		draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(bar_share, 0.0, 1.0), bar.size.y)), info["bar_color"])
+		top_y = bar.position.y - 4.0 * k
+	var cycle: String = info["cycle"]
+	if cycle != "":
+		var cfs := maxi(int(round(11.0 * k)), 9)
+		var cw := font.get_string_size(cycle, HORIZONTAL_ALIGNMENT_LEFT, -1, cfs).x
+		var cx := size.x - cw - 16.0 * k
+		if cx > 180.0 * k:
+			draw_rect(Rect2(Vector2(cx - 5.0 * k, top_y - cfs), Vector2(cw + 10.0 * k, cfs * 1.25)), Color(0, 0, 0, 0.42))
+			draw_string(font, Vector2(cx, top_y), cycle, HORIZONTAL_ALIGNMENT_LEFT, -1, cfs, Color(hi, 0.68))
 
 
-## The partner, when down: a marker over them in this tile (clamped to its edge when out of view), the distance, and the
-## revive's progress while this player stands close.
+## Tile resize/flip and P2 keypad hints shown during ready/break so controls are discoverable without cluttering waves.
+func _help(k: float, hi: Color, font: Font) -> void:
+	if mode == null or not (mode.phase in ["ready", "break"]):
+		return
+	var line := CoopInput.P1_HELP if seat == 1 else CoopInput.P2_HELP
+	var fs := maxi(int(round(12.0 * k)), 10)
+	var w := font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	var y := size.y - 54.0 * k
+	if w + 24.0 * k < size.x - 20.0:
+		var x := (size.x - w) * 0.5
+		draw_rect(Rect2(Vector2(x - 8.0 * k, y - fs * 0.95), Vector2(w + 16.0 * k, fs * 1.3)), Color(0, 0, 0, 0.55))
+		draw_string(font, Vector2(x, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(hi, 0.85))
+	if seat == 2 and Input.get_connected_joypads().is_empty():
+		var kfs := maxi(int(round(10.0 * k)), 9)
+		var kp := CoopInput.P2_KEYPAD_HELP
+		var kw := font.get_string_size(kp, HORIZONTAL_ALIGNMENT_LEFT, -1, kfs).x
+		if kw + 16.0 * k < size.x - 16.0:
+			var kx := (size.x - kw) * 0.5
+			var ky := y - fs * 1.45
+			draw_rect(Rect2(Vector2(kx - 6.0 * k, ky - kfs * 0.95), Vector2(kw + 12.0 * k, kfs * 1.28)), Color(0, 0, 0, 0.55))
+			draw_string(font, Vector2(kx, ky), kp, HORIZONTAL_ALIGNMENT_LEFT, -1, kfs, Color(hi, 0.78))
+
+
+## Pure screen-space locator for world point `at` inside this tile: keeps behind-camera markers pinned cleanly on the
+## perimeter pointing in the true turn direction (never floating over the center crosshair).
+func _partner_locator(cam: Camera3D, at: Vector3, k: float) -> Dictionary:
+	var local := cam.global_transform.affine_inverse() * at
+	var behind := local.z > 0.0
+	var margin := 40.0 * k
+	var inset := Rect2(Vector2.ONE * margin, (size - Vector2.ONE * margin * 2.0).max(Vector2.ONE))
+	var center := size * 0.5
+	var hx := maxf(inset.size.x * 0.5, 1.0)
+	var hy := maxf(inset.size.y * 0.5, 1.0)
+	if behind:
+		var d := Vector2(local.x, -local.y)
+		d = Vector2.DOWN if d.length_squared() < 0.0001 else d.normalized()
+		var tx := hx / absf(d.x) if absf(d.x) > 0.0001 else INF
+		var ty := hy / absf(d.y) if absf(d.y) > 0.0001 else INF
+		var sp := (center + d * minf(tx, ty)).clamp(inset.position, inset.end)
+		return {"pos": sp, "inside": false, "dir": d}
+	if absf(local.z) < 0.05:
+		local.z = -0.05
+	var sp := cam.unproject_position(cam.global_transform * local)
+	if inset.has_point(sp):
+		return {"pos": sp, "inside": true, "dir": Vector2.ZERO}
+	var d := sp - center
+	d = Vector2.DOWN if d.length_squared() < 0.0001 else d.normalized()
+	var tx := hx / absf(d.x) if absf(d.x) > 0.0001 else INF
+	var ty := hy / absf(d.y) if absf(d.y) > 0.0001 else INF
+	sp = (center + d * minf(tx, ty)).clamp(inset.position, inset.end)
+	return {"pos": sp, "inside": false, "dir": d}
+
+
+## Current screen position of the downed-partner marker in this tile (Vector2(-1, -1) when partner is not down).
+func partner_marker_pos() -> Vector2:
+	var other := 3 - seat
+	if mode == null or mode.state(other) != "down" or mode.screen == null:
+		return Vector2(-1, -1)
+	var them = mode.player if other == 1 else mode.player2
+	var cam := mode.screen.camera(seat)
+	if them == null or not is_instance_valid(them) or cam == null:
+		return Vector2(-1, -1)
+	return _partner_locator(cam, them.global_position + Vector3.UP * 0.4, _k())["pos"]
+
+
+## The partner, when down: a marker over them in this tile (clamped to its edge with a turn arrow when out of view),
+## the distance, and the revive's progress while this player stands close (no duplicate floating label in range).
 func _partner(k: float, font: Font) -> void:
 	var other := 3 - seat
 	if mode.state(other) != "down" or mode.screen == null:
@@ -183,33 +415,37 @@ func _partner(k: float, font: Font) -> void:
 		return
 	var at: Vector3 = them.global_position + Vector3.UP * 0.4
 	var dist: float = Vector2(me.global_position.x - them.global_position.x, me.global_position.z - them.global_position.z).length()
-	# In the camera's own space: a point level with the eye (no depth) cannot be projected, so it is nudged ahead first.
-	var local := cam.global_transform.affine_inverse() * at
-	var behind := local.z > 0.0
-	if absf(local.z) < 0.05:
-		local.z = -0.05
-	var sp := cam.unproject_position(cam.global_transform * local)
-	if behind:
-		sp = size - sp
-	var margin := 40.0 * k
-	var inside := not behind and Rect2(Vector2.ZERO, size).grow(-margin).has_point(sp)
-	sp = sp.clamp(Vector2.ONE * margin, size - Vector2.ONE * margin)
+	var in_range := CoopHunt.within_revive(me.global_position, them.global_position)
+	var loc := _partner_locator(cam, at, k)
+	var sp: Vector2 = loc["pos"]
+	var inside: bool = bool(loc["inside"])
+	var dir: Vector2 = loc["dir"]
 	var hue: Color = CoopScreen.COLOR[other]
 	var pulse := 0.6 + 0.4 * sin(_clock * 6.0)
 	var red := Color(1.0, 0.25, 0.32)
-	draw_circle(sp, 13.0 * k, Color(red, 0.25 + 0.2 * pulse))
-	draw_arc(sp, 13.0 * k, 0.0, TAU, 24, red, maxf(1.5, 2.0 * k))
 	var rev: float = float(mode.lives[other].get("revive", 0.0))
-	if rev > 0.0:
-		draw_arc(sp, 18.0 * k, -PI * 0.5, -PI * 0.5 + TAU * rev, 32, hue, maxf(2.0, 4.0 * k))
-	var fs := int(round(15.0 * k))
-	var text := "p%d DOWN  %dm" % [other, int(round(dist))] if dist > CoopHunt.REVIVE_M else "fg %%%d  %d%%" % [other, int(rev * 100.0)]
-	var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-	draw_string(font, sp + Vector2(-w * 0.5, -22.0 * k), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, red.lerp(hue, rev) if inside or rev > 0.0 else red)
-	if dist <= CoopHunt.REVIVE_M:
+	if not in_range:
+		draw_circle(sp, 13.0 * k, Color(red, 0.25 + 0.2 * pulse))
+		draw_arc(sp, 13.0 * k, 0.0, TAU, 24, red, maxf(1.5, 2.0 * k))
+		if not inside and dir.length_squared() > 0.01:
+			var perp := Vector2(-dir.y, dir.x)
+			var tip := sp + dir * 23.0 * k
+			var base_a := sp + dir * 15.0 * k + perp * 6.0 * k
+			var base_b := sp + dir * 15.0 * k - perp * 6.0 * k
+			draw_colored_polygon(PackedVector2Array([tip, base_a, base_b]), red)
+		if rev > 0.0:
+			draw_arc(sp, 18.0 * k, -PI * 0.5, -PI * 0.5 + TAU * rev, 32, hue, maxf(2.0, 4.0 * k))
+		var fs := int(round(14.0 * k))
+		var text := "p%d DOWN  %dm" % [other, int(round(dist))]
+		var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var tx := clampf(sp.x - w * 0.5, 10.0 * k, maxf(size.x - w - 10.0 * k, 10.0 * k))
+		var ty := sp.y - 22.0 * k if sp.y > 60.0 * k else sp.y + 32.0 * k
+		draw_rect(Rect2(Vector2(tx - 6.0 * k, ty - fs * 0.95), Vector2(w + 12.0 * k, fs * 1.3)), Color(0, 0, 0, 0.68))
+		draw_string(font, Vector2(tx, ty), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, red.lerp(hue, rev) if inside or rev > 0.0 else red)
+	else:
 		_banner(size * 0.5 + Vector2(0, 70.0 * k), "fg %%%d   reviving p%d   %d%%" % [other, other, int(rev * 100.0)], int(22 * k), hue, font)
-		var bar := Rect2(size * 0.5 + Vector2(-110.0 * k, 84.0 * k), Vector2(220.0 * k, 8.0 * k))
-		draw_rect(bar, Color(0, 0, 0, 0.6))
+		var bar := Rect2(size * 0.5 + Vector2(-110.0 * k, 86.0 * k), Vector2(220.0 * k, 8.0 * k))
+		draw_rect(bar.grow(1.5), Color(0, 0, 0, 0.72))
 		draw_rect(Rect2(bar.position, Vector2(bar.size.x * rev, bar.size.y)), hue)
 
 
@@ -223,11 +459,21 @@ func _downed(mid: Vector2, k: float, font: Font) -> void:
 	var other := 3 - seat
 	var line := "p%d: stand close to revive  (fg %%%d)" % [other, seat] if rev <= 0.0 else "fg %%%d   %d%%" % [seat, int(rev * 100.0)]
 	_banner(mid + Vector2(0, 52.0 * k), line, int(18 * k), CoopScreen.COLOR_HI[other], font)
-	var bar := Rect2(mid + Vector2(-140.0 * k, 66.0 * k), Vector2(280.0 * k, 7.0 * k))
-	draw_rect(bar, Color(0, 0, 0, 0.6))
-	draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(bleed / CoopHunt.BLEED_S, 0.0, 1.0), bar.size.y)), Color(1.0, 0.25, 0.32))
+	var lfs := maxi(int(round(11.0 * k)), 9)
+	var bar_w := 240.0 * k
+	var bar_h := 8.0 * k
+	var bx := mid.x - bar_w * 0.5 + 24.0 * k
+	var bleed_y := mid.y + 70.0 * k
+	draw_rect(Rect2(Vector2(bx - 56.0 * k, bleed_y - 4.0 * k), Vector2(bar_w + 62.0 * k, bar_h + 8.0 * k)), Color(0, 0, 0, 0.65))
+	draw_string(font, Vector2(bx - 50.0 * k, bleed_y + bar_h), "BLEED", HORIZONTAL_ALIGNMENT_LEFT, -1, lfs, Color(1.0, 0.45, 0.5))
+	draw_rect(Rect2(Vector2(bx, bleed_y), Vector2(bar_w, bar_h)), Color(0.15, 0.05, 0.07, 0.9))
+	draw_rect(Rect2(Vector2(bx, bleed_y), Vector2(bar_w * clampf(bleed / CoopHunt.BLEED_S, 0.0, 1.0), bar_h)), Color(1.0, 0.25, 0.32))
 	if rev > 0.0:
-		draw_rect(Rect2(bar.position + Vector2(0, 10.0 * k), Vector2(bar.size.x * rev, bar.size.y)), CoopScreen.COLOR[other])
+		var rev_y := bleed_y + 18.0 * k
+		draw_rect(Rect2(Vector2(bx - 56.0 * k, rev_y - 4.0 * k), Vector2(bar_w + 62.0 * k, bar_h + 8.0 * k)), Color(0, 0, 0, 0.65))
+		draw_string(font, Vector2(bx - 50.0 * k, rev_y + bar_h), "REVIVE", HORIZONTAL_ALIGNMENT_LEFT, -1, lfs, CoopScreen.COLOR_HI[other])
+		draw_rect(Rect2(Vector2(bx, rev_y), Vector2(bar_w, bar_h)), Color(0.05, 0.12, 0.15, 0.9))
+		draw_rect(Rect2(Vector2(bx, rev_y), Vector2(bar_w * rev, bar_h)), CoopScreen.COLOR[other])
 
 
 func _banner(center: Vector2, text: String, fs: int, color: Color, font: Font) -> void:

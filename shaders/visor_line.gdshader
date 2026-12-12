@@ -82,7 +82,7 @@ void fragment() {
 	}
 	vec3 w = ruins_weights(v_world);
 	vec3 hue = hue_tron * w.x + hue_cyber * w.y + hue_matrix * w.z;
-	float core = 1.0 - abs(v_side);
+	float core = max(1.0 - abs(v_side), 0.0);
 	float body = core * core;
 	float spine = pow(core, 9.0);
 	// Packets toward the root (t rises toward the parent).

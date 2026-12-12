@@ -121,7 +121,9 @@ func poll(now: float) -> void:
 	if _tcp == null:
 		return
 	_now = now
-	while _tcp.is_connection_available():
+	var accept_budget := DRAIN_BUDGET
+	while accept_budget > 0 and _tcp.is_connection_available():
+		accept_budget -= 1
 		_accept(_tcp.take_connection(), now)
 	for link in _links.duplicate():
 		if _links.has(link):
@@ -168,9 +170,10 @@ func _poll_link(link: Link, now: float) -> void:
 	var state := link.ws.get_ready_state()
 	if state == WebSocketPeer.STATE_OPEN:
 		link.open = true
-	while _links.has(link) and link.ws.get_available_packet_count() > 0:
+	var budget := DRAIN_BUDGET
+	while budget > 0 and _links.has(link) and link.ws.get_available_packet_count() > 0:
+		budget -= 1
 		var data := link.ws.get_packet()
-		link.last_seen = now
 		if link.ws.was_string_packet():
 			counters["dropped_bad"] += 1
 			continue
@@ -180,11 +183,15 @@ func _poll_link(link: Link, now: float) -> void:
 
 
 ## One message from a link: a control request, a probe or a datagram; anything else dropped.
+## Only valid frames refresh the link's idle timer so junk frames cannot keep dead links alive.
 func _on_message(link: Link, data: PackedByteArray, now: float) -> void:
 	if data.size() >= 2 and data[0] == Wire.MAGIC_CONTROL[0] and data[1] == Wire.MAGIC_CONTROL[1]:
+		var bad_before: int = counters["dropped_bad"] + counters["dropped_oversize"] + counters["bad_code"]
 		_replying = link
 		_on_control(data, link.ip, link.port, now)
 		_replying = null
+		if counters["dropped_bad"] + counters["dropped_oversize"] + counters["bad_code"] == bad_before:
+			link.last_seen = now
 		return
 	var probe := Wire.parse_probe(data)
 	if not probe.is_empty():
@@ -204,6 +211,7 @@ func _on_probe(link: Link, probe: Dictionary, now: float) -> void:
 		if link.hosting == null or probe["token"] != link.hosting.host_token:
 			counters["dropped_bad"] += 1
 			return
+		link.last_seen = now
 		link.hosting.last_active = now
 		return
 	var room = _room_of(probe["token"])
@@ -211,6 +219,7 @@ func _on_probe(link: Link, probe: Dictionary, now: float) -> void:
 		counters["dropped_bad"] += 1
 		return
 	if link.joined == room:
+		link.last_seen = now
 		room.last_active = now
 		return
 	var free: int = room.links.find(null)
@@ -220,6 +229,7 @@ func _on_probe(link: Link, probe: Dictionary, now: float) -> void:
 	room.links[free] = link
 	link.joined = room
 	link.slot = free + 1
+	link.last_seen = now
 	room.last_active = now
 
 
@@ -231,6 +241,7 @@ func _on_data(link: Link, frame: Dictionary, now: float) -> void:
 	if room == null:
 		counters["dropped_unknown_source"] += 1
 		return
+	link.last_seen = now
 	var to = null
 	var slot := 0
 	if link.hosting != null:
@@ -283,10 +294,13 @@ func _reply(_ip: String, _port: int, status: int, code: String, protocol: int = 
 func _register(req: Dictionary, ip: String, port: int, now: float) -> void:
 	var link = _replying
 	var code: String = req["code"]
-	if _rooms.has(code) and _rooms[code].live(now):
-		counters["taken"] += 1
-		_reply(ip, port, Wire.Status.TAKEN, code)
-		return
+	if _rooms.has(code):
+		if _rooms[code].live(now):
+			counters["taken"] += 1
+			_reply(ip, port, Wire.Status.TAKEN, code)
+			return
+		# Expired code still sitting in _rooms before housekeeping: end it cleanly so the old host cannot later erase the new host's code.
+		_end_code(_rooms[code])
 	if link == null or link.joined != null:
 		counters["busy"] += 1
 		_reply(ip, port, Wire.Status.BUSY, code)
@@ -297,8 +311,8 @@ func _register(req: Dictionary, ip: String, port: int, now: float) -> void:
 			_end_code(room)
 	else:
 		var owned := 0
-		for other in _rooms.values():
-			if other.owner == ip and other.live(now):
+		for other in _all:
+			if other.creator_ip == ip:
 				owned += 1
 		if _all.size() >= config["max_rooms"] or owned >= config["rooms_per_ip"]:
 			counters["busy"] += 1
@@ -306,6 +320,7 @@ func _register(req: Dictionary, ip: String, port: int, now: float) -> void:
 			return
 		room = WsRoom.new()
 		room.host = link
+		room.creator_ip = ip
 		room.links.resize(config["max_players"] - 1)
 		link.hosting = room
 		_all.append(room)
@@ -341,7 +356,18 @@ func _resolve(req: Dictionary, ip: String, port: int, now: float) -> void:
 	_reply(ip, port, Wire.Status.OK, code, room.protocol, 0, int(ceil(room.code_until - now)), room.join_token)
 
 
+## Releases a live code only when the owning host link sends CLOSE with its host token.
+func _close(req: Dictionary) -> void:
+	var room = _rooms.get(req["code"])
+	if room == null or not (room is WsRoom) or room.host != _replying or room.host_token != req["token"]:
+		counters["dropped_bad"] += 1
+		return
+	counters["closed"] += 1
+	_end_code(room)
+
+
 func _free_room(room: Room) -> void:
+	room.creator_ip = ""
 	if room is WsRoom:
 		room.host = null
 		room.links.clear()

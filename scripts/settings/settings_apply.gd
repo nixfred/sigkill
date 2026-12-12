@@ -51,6 +51,7 @@ static func window_title() -> String:
 
 
 ## Makes Effects, Music and Announcer under Master if they are missing; never removes one.
+## Also attaches a single transparent AudioEffectLimiter to Master so stacked combat audio never clips.
 static func ensure_buses() -> void:
 	for bus in [EFFECTS, MUSIC, ANNOUNCER]:
 		if AudioServer.get_bus_index(bus) < 0:
@@ -58,6 +59,25 @@ static func ensure_buses() -> void:
 			var at := AudioServer.bus_count - 1
 			AudioServer.set_bus_name(at, bus)
 			AudioServer.set_bus_send(at, MASTER)
+	var master_idx := AudioServer.get_bus_index(MASTER)
+	if master_idx >= 0:
+		var has_limiter := false
+		for i in AudioServer.get_bus_effect_count(master_idx):
+			if AudioServer.get_bus_effect(master_idx, i) is AudioEffectLimiter:
+				has_limiter = true
+				break
+		if not has_limiter:
+			var limiter := AudioEffectLimiter.new()
+			limiter.ceiling_db = -1.0
+			limiter.threshold_db = -3.0
+			limiter.soft_clip_db = 2.0
+			AudioServer.add_bus_effect(master_idx, limiter)
+
+
+## Ensures the game's audio buses exist and returns `bus_name` as a StringName, falling back to Master.
+static func bus_or_master(bus_name: String) -> StringName:
+	ensure_buses()
+	return StringName(bus_name) if AudioServer.get_bus_index(bus_name) >= 0 else StringName(MASTER)
 
 
 ## Each bus's volume from its setting, linear 0 to 1; 0 mutes it.

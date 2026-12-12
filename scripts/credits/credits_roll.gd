@@ -75,6 +75,9 @@ const ROOT_PROMPT := "root# "
 const COMMAND := "kill -9 $(pidof " + CreditsCast.TOP + ")"
 const KILL_HINT := "[%s]  kill -9"
 const SKIP_HINT := "Esc: skip"
+## Fast-forward rate while holding Down / S / Pad A / RT during the roll before the interactive prompt.
+const FF_RATE := 2.5
+const THREAD_BELL_FALLBACK_HZ := 1975.533  # MIDI 95 (B6), continuation of CreditsScore.THREAD_BELLS for [Omarchy]
 const TITLE := "SIGKILL"
 const CARD_TITLE := "CREDITS"
 const CARD_SUB := "every process that built this machine"
@@ -133,6 +136,13 @@ var _collect := false
 var _origin := Vector2.ZERO
 ## While collecting: [at, text, colour, size, mono] of every string the table drew this frame.
 var _cells: Array = []
+var _ff_key := false
+var _ff_pad := false
+var _ff_rt := false
+var _last_row_y := -1.0
+var _last_row_left := 0.0
+var _last_row_right := 0.0
+var _extra_bells := {}
 
 
 func _init() -> void:
@@ -180,6 +190,11 @@ func open(why: String) -> void:
 	_vox_made = false
 	_scroll = 0.0
 	_weights = Vector3(1.0, 0.0, 0.0)
+	_ff_key = false
+	_ff_pad = false
+	_ff_rt = false
+	_last_row_y = -1.0
+	_extra_bells.clear()
 	_up = true
 	visible = true
 	CreditsScore.prepare()
@@ -211,6 +226,9 @@ func seek(seconds: float) -> void:
 func skip() -> void:
 	if not _up:
 		return
+	_ff_key = false
+	_ff_pad = false
+	_ff_rt = false
 	if _bare < 0.0:
 		_skipped = true
 		_bare = _t
@@ -370,6 +388,9 @@ func _finish() -> void:
 	if not _up:
 		return
 	_up = false
+	_ff_key = false
+	_ff_pad = false
+	_ff_rt = false
 	visible = false
 	_stop_music()
 	if _paused_world:
@@ -385,6 +406,7 @@ func _finish() -> void:
 
 
 func _exit_tree() -> void:
+	_stop_music()
 	# Freed while up (the arena reloading under it): the world and the 3D view given back all the same.
 	if _paused_world and is_inside_tree():
 		get_tree().paused = false
@@ -395,7 +417,15 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	if not _up:
 		return
-	_step(delta)
+	# Immune to SIGSTOP Engine.time_scale so the roll and score never desync.
+	var real := delta / maxf(Engine.time_scale, 0.01)
+	if _fast_forwarding():
+		real = minf(real * FF_RATE, maxf(WAIT_AT - _t, real))
+	_step(real)
+
+
+func _fast_forwarding() -> bool:
+	return (_ff_key or _ff_pad or _ff_rt) and _bare < 0.0 and _press < 0.0 and _t < WAIT_AT
 
 
 func _step(delta: float) -> void:
@@ -424,12 +454,33 @@ func _input(event: InputEvent) -> void:
 	if not _up:
 		return
 	var key := event as InputEventKey
-	if key != null and key.pressed and not key.echo:
-		if key.keycode == KEY_ESCAPE:
+	if key != null:
+		if key.keycode in [KEY_DOWN, KEY_S]:
+			_ff_key = key.pressed and _t < WAIT_AT
+		if key.pressed and not key.echo:
+			if key.keycode == KEY_ESCAPE:
+				get_viewport().set_input_as_handled()
+				skip()
+				return
+			if key.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+				kill_now()
+	var pad := event as InputEventJoypadButton
+	if pad != null:
+		if pad.button_index == JOY_BUTTON_A:
+			if pad.pressed and _t >= WAIT_AT:
+				kill_now()
+			else:
+				_ff_pad = pad.pressed and _t < WAIT_AT
+		elif pad.pressed and pad.button_index in [JOY_BUTTON_B, JOY_BUTTON_START]:
 			get_viewport().set_input_as_handled()
 			skip()
 			return
-		if key.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+	var motion := event as InputEventJoypadMotion
+	if motion != null and motion.axis == JOY_AXIS_TRIGGER_RIGHT:
+		if _t < WAIT_AT:
+			_ff_rt = motion.axis_value > 0.35
+		elif motion.axis_value > 0.5:
+			_ff_rt = false
 			kill_now()
 	if InputMap.has_action("fire") and event.is_action_pressed("fire") and not event.is_echo():
 		kill_now()
@@ -443,13 +494,53 @@ func _music_step() -> void:
 	if _bare >= 0.0:
 		return
 	_play_part("roll", 0.0, CreditsScore.credit_seconds("roll"))
+	# Fallback crystal bell for any thanks thread beyond CreditsScore.THREAD_BELLS (e.g. 9th thread [Omarchy]).
+	if CreditsScore.THREAD_BELLS.size() < CreditsCast.THANKS.size():
+		for j in range(CreditsScore.THREAD_BELLS.size(), CreditsCast.THANKS.size()):
+			var at := THANKS_AT + j * THREAD_EVERY_S
+			if not _extra_bells.has(j) and _t >= at and _t < at + 0.6:
+				_extra_bells[j] = true
+				_play_extra_bell(j)
 	if _press < 0.0 and _shot < 0.0:
 		_play_part("wait", WAIT_AT, INF)
 	if _shot >= 0.0 and _t >= _shot:
-		var waiting: AudioStreamPlayer = _music.get("wait")
-		if waiting != null and waiting.playing:
+		var waiting = _music.get("wait")
+		if waiting != null and is_instance_valid(waiting) and waiting.playing:
 			waiting.stop()
 		_play_part("kill", _shot, CreditsScore.KILL_S)
+
+
+func _play_extra_bell(index: int) -> void:
+	var key := "thread_bell_%d" % index
+	if _music.has(key):
+		return
+	var rate := 22050
+	var count := int(0.55 * rate)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var hz := THREAD_BELL_FALLBACK_HZ * pow(2.0, float(index - 8) * 2.0 / 12.0)
+	var p1 := 0.0
+	var p2 := 0.0
+	for i in count:
+		var t := float(i) / float(rate)
+		p1 += TAU * hz / float(rate)
+		p2 += TAU * (hz * 2.0) / float(rate)
+		var env := minf(t * 250.0, 1.0) * exp(-t * 6.5)
+		var s := (sin(p1) * 0.72 + sin(p2) * 0.28) * env * 0.28
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * SfxSynth.INT16_FULL_SCALE))
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.stereo = false
+	stream.data = data
+	var player := AudioStreamPlayer.new()
+	player.name = "ScoreBell%d" % index
+	player.bus = SettingsApply.MUSIC if AudioServer.get_bus_index(SettingsApply.MUSIC) >= 0 else &"Master"
+	player.volume_db = SfxSynth.volume_db(SCORE_VOLUME)
+	player.stream = stream
+	add_child(player)
+	player.play()
+	_music[key] = player
 
 
 func _play_part(part: String, at: float, seconds: float) -> void:
@@ -471,7 +562,7 @@ func _play_part(part: String, at: float, seconds: float) -> void:
 
 func _stop_music() -> void:
 	for part in _music:
-		var player: AudioStreamPlayer = _music[part]
+		var player = _music[part]
 		if is_instance_valid(player):
 			player.stop()
 			player.queue_free()
@@ -635,6 +726,10 @@ func _draw_frame() -> void:
 	var hint_px := roundi(13.0 * k) + 2
 	var hw := _font.get_string_size(SKIP_HINT, HORIZONTAL_ALIGNMENT_LEFT, -1, hint_px).x
 	_canvas.draw_string(_font, Vector2(view.x - hw - 22.0 * k, view.y - 18.0 * k), SKIP_HINT, HORIZONTAL_ALIGNMENT_LEFT, -1, hint_px, Color(Palette.MINT, 0.38 * fade))
+	if _fast_forwarding():
+		var ff := ">> %.1fx" % FF_RATE
+		var fw := _font.get_string_size(ff, HORIZONTAL_ALIGNMENT_LEFT, -1, hint_px).x
+		_canvas.draw_string(_font, Vector2(view.x - hw - fw - 44.0 * k, view.y - 18.0 * k), ff, HORIZONTAL_ALIGNMENT_LEFT, -1, hint_px, Color(Palette.ICE_HI, 0.78 * fade))
 
 
 ## The grid running away to the horizon, the code rain, and (in the ruins' register) the skyline and its rain.
@@ -730,7 +825,7 @@ func _draw_table(view: Vector2, k: float, a: float) -> Dictionary:
 		shake = Vector2(sin(_t * 97.0), cos(_t * 71.0)) * 7.0 * k * (1.0 - (_t - LAST_AT) / 0.5)
 	win.position += shake
 	# The window: near black over the grid, its frame in the register's light, corners lit.
-	_canvas.draw_rect(Rect2(win.position, Vector2(win.size.x, win.size.y * grow)), Color(0.0, 0.012, 0.016, 0.62 * a))
+	_canvas.draw_rect(Rect2(win.position, Vector2(win.size.x, win.size.y * grow)), Color(0.0, 0.012, 0.016, 0.78 * a))
 	_canvas.draw_rect(Rect2(win.position, Vector2(win.size.x, 3.0 * k)), Color(hi, 0.35 * a))
 	for g in 5:
 		_canvas.draw_rect(Rect2(win.position + Vector2(0.0, 3.0 * k + g * 4.0 * k), Vector2(win.size.x, 4.0 * k)), Color(accent, 0.05 * (5 - g) / 5.0 * a))
@@ -766,7 +861,8 @@ func _draw_table(view: Vector2, k: float, a: float) -> Dictionary:
 		if _t >= _arrive[i] - RAIN_S:
 			count = i + 1
 	var want := float(maxi(count - fit, 0))
-	_scroll = lerpf(_scroll, want, clampf(get_process_delta_time() * 5.0, 0.0, 1.0)) if absf(_scroll - want) > 0.01 else want
+	var unscaled_dt := get_process_delta_time() / maxf(Engine.time_scale, 0.01)
+	_scroll = lerpf(_scroll, want, clampf(unscaled_dt * 5.0, 0.0, 1.0)) if absf(_scroll - want) > 0.01 else want
 	var h := _hero()
 	var selected := int(h.get("index", -1)) if str(h.get("kind", "")) == "cast" else -1
 	for i in count:
@@ -775,13 +871,17 @@ func _draw_table(view: Vector2, k: float, a: float) -> Dictionary:
 			continue
 		var edge := clampf((ry - rows_top + lh * 0.2) / lh, 0.0, 1.0)
 		out["row_y"][i] = ry
-		_draw_row(i, Vector2(x + gutter, ry), cw, fs, lh, a * edge, i == selected)
+		if i == _rows.size() - 1:
+			_last_row_y = ry - fs * 0.35
+			_last_row_left = win.position.x
+			_last_row_right = view.x * 0.965
+		_draw_row(i, Vector2(x + gutter, ry), cw, fs, lh, a * edge, i == selected, rows_top)
 	_draw_tree(out, a)
 	return out
 
 
 ## Row `i` at `at` (its baseline): raining in, then its four columns in their colours; the last row typed in red.
-func _draw_row(i: int, at: Vector2, cw: float, fs: int, lh: float, a: float, selected: bool) -> void:
+func _draw_row(i: int, at: Vector2, cw: float, fs: int, lh: float, a: float, selected: bool, rows_top: float) -> void:
 	var last := i == _rows.size() - 1
 	var cast := i < CreditsCast.CAST.size()
 	var age := _t - _arrive[i]
@@ -829,6 +929,8 @@ func _draw_row(i: int, at: Vector2, cw: float, fs: int, lh: float, a: float, sel
 			var hy := lerpf(at.y - lh * 6.0, at.y, fall)
 			for j in 4:
 				var gy := hy - j * fs * 1.05
+				if gy < rows_top + fs * 0.25:
+					continue
 				_canvas.draw_char(_font, Vector2(cx, gy), _glyph(c * 3.0 + j + floorf(_t * 14.0)), fs, Color(Palette.MATRIX_HEAD if j == 0 else Palette.MATRIX_GREEN, a * fall * (1.0 - j * 0.24)))
 		else:
 			var burn := clampf((age - lock) / BURN_S, 0.0, 1.0)
@@ -1205,13 +1307,20 @@ func _draw_voxels(view: Vector2, k: float) -> void:
 		_canvas.draw_rect(Rect2(p - Vector2(sz, sz) * 0.5, Vector2(sz, sz)), c)
 
 
-## The shot's flash: a ring of the rail's light out from the prompt, the screen whitening for a moment.
+## The shot's flash: a rail-beam slice across PID 6666, a ring of the rail's light out from the prompt, the screen whitening.
 func _draw_flash(view: Vector2, k: float) -> void:
 	var s := _t - _shot
 	if s < 0.0 or s > 0.9:
 		return
 	var u := s / 0.9
 	_canvas.draw_rect(Rect2(Vector2.ZERO, view), Color(Palette.ICE_HI, 0.35 * exp(-s * 14.0)))
+	if s < 0.45 and _last_row_y > 0.0:
+		var beam_a := 1.0 - s / 0.45
+		var bx0 := _last_row_left
+		var bx1 := lerpf(_last_row_left, _last_row_right, clampf(s / 0.06, 0.0, 1.0))
+		var by := _last_row_y
+		_glow_line(Vector2(bx0, by), Vector2(bx1, by), Color(Palette.ICE_HI, 0.95 * beam_a), 6.0 * k * beam_a + 1.5)
+		_canvas.draw_line(Vector2(bx0, by), Vector2(bx1, by), Color(Color.WHITE, beam_a), 2.5 * k * beam_a + 1.0, true)
 	for q in 2:
 		var r := view.x * (0.3 + 0.6 * q) * (1.0 - pow(1.0 - u, 3.0))
 		_canvas.draw_arc(_origin, r, 0.0, TAU, 96, Color(Palette.ICE_HI if q == 0 else Palette.CRIMSON, 0.7 * (1.0 - u)), (8.0 - 4.0 * q) * k * (1.0 - u) + 1.0, true)

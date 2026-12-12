@@ -28,12 +28,12 @@ const COLORS := {
 	&"cover": Palette.MINT, &"breaker": Palette.BREAKER_TEXT, &"reload": Palette.ICE, &"visor": Palette.HOSTILE_AMBER,
 	&"pause": Palette.TEAL, &"resume": Palette.MINT,
 }
-## The chip's place and size at 1080 lines; the toast's.
-const CHIP_AT := Vector2(18, 124)
+## The chip's anchor (right-aligned below the AI corner, clear of W1-W5/Mission left panels) and the toast's.
+const CHIP_AT := Vector2(18, 144)
 const CHIP_H := 26.0
 const TOAST_W := 470.0
 const TOAST_H := 84.0
-const TOAST_TOP := 150.0
+const TOAST_TOP := 54.0
 ## Seconds: a toast's drop in, how long it stays in all, its fade; its torn first moments.
 const TOAST_IN := 0.16
 const TOAST_S := 2.6
@@ -47,6 +47,10 @@ var voice: Node = null
 var _toasts: Array = []
 var _age := 0.0
 var _t := 0.0
+var _poll_flash := 0.0
+var _cover_pulse := 0.0
+var _was_active := false
+var _last_chip_rect := Rect2()
 var _font: Font
 
 
@@ -103,14 +107,49 @@ func _state() -> Dictionary:
 	return voice.hud_state()
 
 
+## Flashes the chip's 5 bars subtly when a feed poll succeeds so players see the feed is alive.
+func note_poll() -> void:
+	_poll_flash = 1.0
+
+
+## Pulses the cover readout when P is pressed while recharging or already covering.
+func pulse_cover() -> void:
+	_cover_pulse = 1.0
+
+
+## Current bounding rectangle of the chip/cover scrim (empty when both are hidden).
+func chip_rect() -> Rect2:
+	return _compute_panel_rect(_state(), _k())
+
+
+## Current bounding rectangle of the centered voice toast (empty when no toast is queued).
+func toast_rect() -> Rect2:
+	if _toasts.is_empty():
+		return Rect2()
+	var k := _k()
+	var w := TOAST_W * k
+	var h := TOAST_H * k
+	return Rect2(Vector2((size.x - w) * 0.5, TOAST_TOP * k), Vector2(w, h))
+
+
 func _process(delta: float) -> void:
-	_t += delta
+	var real := delta / maxf(Engine.time_scale, 0.001)
+	_t += real
+	_poll_flash = maxf(_poll_flash - real * 2.5, 0.0)
+	_cover_pulse = maxf(_cover_pulse - real * 2.4, 0.0)
 	if not _toasts.is_empty():
-		_age += delta
+		_age += real
 		if _age >= TOAST_S:
 			_toasts.pop_front()
 			_age = 0.0
-	queue_redraw()
+	var state := _state()
+	var active: bool = bool(state.get("shown", false)) or cover_line() != "" or not _toasts.is_empty() or _cover_pulse > 0.0 or _poll_flash > 0.0
+	if active:
+		_was_active = true
+		queue_redraw()
+	elif _was_active:
+		_was_active = false
+		queue_redraw()
 
 
 ## Its scale with the window: the arena's own HUD text keeps its size in a small window, so this keeps most of its own.
@@ -118,90 +157,160 @@ func _k() -> float:
 	return clampf(size.y / 1080.0, 0.82, 1.6)
 
 
+func _compute_panel_rect(state: Dictionary, k: float) -> Rect2:
+	var shown := bool(state.get("shown", false))
+	var cover := cover_line()
+	if not shown and cover == "":
+		return Rect2()
+	var pad := 8.0 * k
+	var compact := size.x < 1280.0
+	var content_w := 0.0
+	var content_h := 0.0
+	if shown:
+		var word: String = state.get("word", "")
+		var source: String = state.get("source", "")
+		var fs := int(13 * k)
+		var head_w := _font.get_string_size("VOICE", HORIZONTAL_ALIGNMENT_LEFT, -1, int(14 * k)).x
+		var word_w := _font.get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var src_w := _font.get_string_size(source, HORIZONTAL_ALIGNMENT_LEFT, -1, int(11 * k)).x if source != "" else 0.0
+		var chip_w := 14.0 * k + 12.0 * k + head_w + 10.0 * k + 34.0 * k + 8.0 * k + word_w + (14.0 * k + src_w if source != "" else 0.0) + 14.0 * k
+		content_w = maxf(content_w, chip_w)
+		content_h += CHIP_H * k
+		var line: String = state.get("line", "")
+		if line != "":
+			content_w = maxf(content_w, _font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, int(11 * k)).x + 6.0 * k)
+			content_h += 15.0 * k
+		var counts: String = state.get("counts", "")
+		if counts != "":
+			content_w = maxf(content_w, _font.get_string_size(counts, HORIZONTAL_ALIGNMENT_LEFT, -1, int(11 * k)).x + 6.0 * k)
+			content_h += 14.0 * k
+	if cover != "":
+		if shown:
+			content_h += 6.0 * k
+		var cfs := int(12 * k)
+		var bw := (72.0 if compact else 120.0) * k
+		var out := float(state.get("cover_left", 0.0))
+		var wait := float(state.get("cover_wait", 0.0))
+		var tail := "%ds" % ceili(out) if out > 0.0 else "recharging %ds" % ceili(wait)
+		var cov_w := _font.get_string_size(COVER, HORIZONTAL_ALIGNMENT_LEFT, -1, cfs).x + 10.0 * k + bw + 8.0 * k + _font.get_string_size(tail, HORIZONTAL_ALIGNMENT_LEFT, -1, cfs).x + 8.0 * k
+		content_w = maxf(content_w, cov_w)
+		content_h += 18.0 * k
+	var total_w := minf(content_w + pad * 2.0, size.x * 0.45)
+	var total_h := content_h + pad * 2.0
+	var top_y := CHIP_AT.y * maxf(k, 1.0)
+	var right_x := maxf(size.x - total_w - CHIP_AT.x * k, 16.0)
+	return Rect2(Vector2(right_x, top_y), Vector2(total_w, total_h))
+
+
 func _draw() -> void:
 	var k := _k()
 	var state := _state()
-	var y := CHIP_AT.y * maxf(k, 1.0)
-	if state.get("shown", false):
-		y = _draw_chip(state, k)
+	var shown := bool(state.get("shown", false))
 	var cover := cover_line()
-	if cover != "":
-		_draw_cover(state, Vector2(CHIP_AT.x * k, y + 6.0 * k), k)
+	_last_chip_rect = _compute_panel_rect(state, k)
+	if _last_chip_rect.size.x > 0.0:
+		var listening: bool = state.get("listening", false)
+		var warn: bool = state.get("warn", false)
+		var accent: Color = Palette.MINT if listening else (Palette.HOSTILE_AMBER if warn else Palette.TEAL)
+		draw_rect(_last_chip_rect, Color(Palette.VOID, 0.78))
+		draw_rect(Rect2(_last_chip_rect.position, Vector2(3.0, _last_chip_rect.size.y)), Color(accent, 0.85))
+		draw_rect(_last_chip_rect, Color(accent, 0.28), false, 1.0)
+		var pad := 8.0 * k
+		var inner_at := _last_chip_rect.position + Vector2(pad, pad)
+		var inner_w := _last_chip_rect.size.x - pad * 2.0
+		var y := inner_at.y
+		if shown:
+			y = _draw_chip(state, inner_at, inner_w, k)
+		if cover != "":
+			_draw_cover(state, Vector2(inner_at.x, y + (6.0 * k if shown else 0.0)), inner_w, k)
 	if not _toasts.is_empty():
 		_draw_toast(_toasts[0], k)
 
 
-func _draw_chip(state: Dictionary, k: float) -> float:
+func _draw_chip(state: Dictionary, at: Vector2, max_w: float, k: float) -> float:
 	var listening: bool = state.get("listening", false)
 	var word: String = state.get("word", "")
 	var source: String = state.get("source", "")
 	var hue: Color = Palette.MINT if listening else (Palette.HOSTILE_AMBER if state.get("warn", false) else Color(Palette.MINT, 0.55))
-	var at := Vector2(CHIP_AT.x * k, CHIP_AT.y * maxf(k, 1.0))  # under the round's lines, which never shrink
 	var h := CHIP_H * k
 	var fs := int(13 * k)
 	var head_w := _font.get_string_size("VOICE", HORIZONTAL_ALIGNMENT_LEFT, -1, int(14 * k)).x
 	var word_w := _font.get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 	var src_w := _font.get_string_size(source, HORIZONTAL_ALIGNMENT_LEFT, -1, int(11 * k)).x if source != "" else 0.0
 	var bars_w := 34.0 * k
-	var w := 14.0 * k + 12.0 * k + head_w + 10.0 * k + bars_w + 8.0 * k + word_w + (14.0 * k + src_w if source != "" else 0.0) + 14.0 * k
+	var w := minf(14.0 * k + 12.0 * k + head_w + 10.0 * k + bars_w + 8.0 * k + word_w + (14.0 * k + src_w if source != "" else 0.0) + 14.0 * k, max_w)
 	var box := Rect2(at, Vector2(w, h))
-	draw_rect(box, Color(Palette.VOID, 0.72))
 	_round_ends(box, hue)
-	var dot_c := at + Vector2(14.0 * k, h * 0.5)
+	var dot_c := at + Vector2(h * 0.5, h * 0.5)
 	var breathe := 0.5 + 0.5 * sin(_t * 3.2)
 	if listening:
-		draw_circle(dot_c, 7.0 * k * (0.8 + 0.4 * breathe), Color(hue, 0.18))
+		draw_circle(dot_c, 7.0 * k * (0.8 + 0.4 * breathe), Color(hue, 0.18 + 0.2 * _poll_flash))
 	draw_circle(dot_c, 4.0 * k, Color(hue, 1.0 if listening else 0.6))
-	var x := at.x + 26.0 * k
+	var x := at.x + h * 0.5 + 11.0 * k
 	draw_string(_font, Vector2(x, at.y + h * 0.5 + 5.0 * k), "VOICE", HORIZONTAL_ALIGNMENT_LEFT, -1, int(14 * k), Color(hue, 1.0))
 	x += head_w + 10.0 * k
+	var bar_col := hue.lerp(Palette.FLASH, _poll_flash * 0.6)
 	for i in 5:
 		var amp := 0.18
 		if listening:
 			amp = 0.25 + 0.75 * absf(sin(_t * (2.1 + i * 0.7) + i * 1.3)) * (0.6 + 0.4 * sin(_t * 0.9 + i))
+			amp = minf(amp + _poll_flash * 0.35, 1.0)
 		var bh := maxf(h * 0.62 * amp, 2.0 * k)
 		var bx := x + i * 7.0 * k
-		draw_rect(Rect2(Vector2(bx, at.y + (h - bh) * 0.5), Vector2(4.0 * k, bh)), Color(hue, 0.9 if listening else 0.4))
+		draw_rect(Rect2(Vector2(bx, at.y + (h - bh) * 0.5), Vector2(4.0 * k, bh)), Color(bar_col, 0.9 if listening else 0.4))
 	x += bars_w + 8.0 * k
 	draw_string(_font, Vector2(x, at.y + h * 0.5 + 4.5 * k), word, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(Palette.FLASH if listening else hue, 0.95))
 	x += word_w
-	if source != "":
+	if source != "" and x + 14.0 * k + src_w <= at.x + w - 6.0 * k:
 		x += 14.0 * k
 		draw_string(_font, Vector2(x, at.y + h * 0.5 + 4.0 * k), source, HORIZONTAL_ALIGNMENT_LEFT, -1, int(11 * k), Color(Palette.TEAL, 0.9))
-	var y := at.y + h + 14.0 * k
+	var y := at.y + h + 13.0 * k
 	var line: String = state.get("line", "")
 	if line != "":
-		draw_string(_font, Vector2(at.x + 4.0 * k, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, int(11 * k), Color(hue if not listening else Palette.TEAL, 0.9))
-		y += 14.0 * k
+		draw_string(_font, Vector2(at.x + 2.0 * k, y), line, HORIZONTAL_ALIGNMENT_LEFT, max_w - 4.0 * k, int(11 * k), Color(hue if not listening else Palette.TEAL, 0.92))
+		y += 15.0 * k
 	var counts: String = state.get("counts", "")
 	if counts != "":
-		draw_string(_font, Vector2(at.x + 4.0 * k, y), counts, HORIZONTAL_ALIGNMENT_LEFT, -1, int(11 * k), Color(Palette.MINT, 0.6))
+		draw_string(_font, Vector2(at.x + 2.0 * k, y), counts, HORIZONTAL_ALIGNMENT_LEFT, max_w - 4.0 * k, int(11 * k), Color(Palette.MINT, 0.72))
 		y += 14.0 * k
 	return y - 10.0 * k
 
 
+## Draws a clean filled and stroked pill whose semicircular end-caps sit centered at position.x + r and end.x - r.
 func _round_ends(box: Rect2, hue: Color) -> void:
 	var r := box.size.y * 0.5
-	draw_rect(Rect2(box.position + Vector2(r * 0.5, 0), Vector2(box.size.x - r, 1.5)), Color(hue, 0.85))
-	draw_rect(Rect2(box.position + Vector2(r * 0.5, box.size.y - 1.5), Vector2(box.size.x - r, 1.5)), Color(hue, 0.85))
-	draw_arc(box.position + Vector2(r * 0.5, r), r, PI * 0.5, PI * 1.5, 12, Color(hue, 0.85), 1.5)
-	draw_arc(box.end - Vector2(r * 0.5, r), r, -PI * 0.5, PI * 0.5, 12, Color(hue, 0.85), 1.5)
+	var left_c := Vector2(box.position.x + r, box.position.y + r)
+	var right_c := Vector2(box.end.x - r, box.position.y + r)
+	var fill := Color(Palette.VOID, 0.72)
+	var mid_w := maxf(right_c.x - left_c.x, 0.0)
+	draw_circle(left_c, r, fill)
+	draw_circle(right_c, r, fill)
+	if mid_w > 0.0:
+		draw_rect(Rect2(Vector2(left_c.x, box.position.y), Vector2(mid_w, box.size.y)), fill)
+	var stroke := Color(hue, 0.85)
+	if mid_w > 0.0:
+		draw_line(Vector2(left_c.x, box.position.y + 0.75), Vector2(right_c.x, box.position.y + 0.75), stroke, 1.5)
+		draw_line(Vector2(left_c.x, box.end.y - 0.75), Vector2(right_c.x, box.end.y - 0.75), stroke, 1.5)
+	draw_arc(left_c, r, PI * 0.5, PI * 1.5, 16, stroke, 1.5)
+	draw_arc(right_c, r, -PI * 0.5, PI * 0.5, 16, stroke, 1.5)
 
 
-func _draw_cover(state: Dictionary, at: Vector2, k: float) -> void:
+func _draw_cover(state: Dictionary, at: Vector2, max_w: float, k: float) -> void:
 	var out := float(state.get("cover_left", 0.0))
 	var wait := float(state.get("cover_wait", 0.0))
 	var fs := int(12 * k)
-	var hue := Palette.MINT if out > 0.0 else Color(Palette.TEAL, 0.75)
+	var compact := size.x < 1280.0
+	var base_hue := Palette.MINT if out > 0.0 else Color(Palette.TEAL, 0.8)
+	var hue := base_hue.lerp(Palette.HOSTILE_AMBER, _cover_pulse)
 	var y := at.y + 12.0 * k
-	draw_string(_font, Vector2(at.x + 4.0 * k, y), COVER, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, hue)
-	var bx := at.x + 4.0 * k + _font.get_string_size(COVER, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x + 10.0 * k
-	var bw := 120.0 * k
+	draw_string(_font, Vector2(at.x + 2.0 * k, y), COVER, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, hue)
+	var bx := at.x + 2.0 * k + _font.get_string_size(COVER, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x + 10.0 * k
+	var bw := (72.0 if compact else 120.0) * k
 	var share := out / maxf(float(state.get("cover_s", 10.0)), 0.1) if out > 0.0 else 1.0 - wait / maxf(float(state.get("cover_cool", 40.0)), 0.1)
-	draw_rect(Rect2(Vector2(bx, y - 8.0 * k), Vector2(bw, 7.0 * k)), Color(Palette.VOID, 0.6))
-	draw_rect(Rect2(Vector2(bx, y - 8.0 * k), Vector2(bw * clampf(share, 0.0, 1.0), 7.0 * k)), Color(hue, 0.95 if out > 0.0 else 0.55))
+	draw_rect(Rect2(Vector2(bx, y - 8.0 * k), Vector2(bw, 7.0 * k)), Color(Palette.VOID, 0.65))
+	draw_rect(Rect2(Vector2(bx, y - 8.0 * k), Vector2(bw * clampf(share, 0.0, 1.0), 7.0 * k)), Color(hue, 0.95 if out > 0.0 else 0.65))
 	var text := "%ds" % ceili(out) if out > 0.0 else "recharging %ds" % ceili(wait)
-	draw_string(_font, Vector2(bx + bw + 8.0 * k, y), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, hue)
+	draw_string(_font, Vector2(bx + bw + 8.0 * k, y), text, HORIZONTAL_ALIGNMENT_LEFT, maxf(at.x + max_w - (bx + bw + 8.0 * k), 40.0), fs, hue)
 
 
 func _draw_toast(toast: Dictionary, k: float) -> void:

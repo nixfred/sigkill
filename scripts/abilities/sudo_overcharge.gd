@@ -28,6 +28,8 @@ signal intent
 
 const TuningScript = preload("res://scripts/abilities/sudo_overcharge_tuning.gd")
 const SudoState = preload("res://scripts/abilities/sudo_state.gd")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 const DEFAULT_TUNING_PATH := "res://resources/sudo_overcharge.tres"
 
 ## A SudoOverchargeTuning; null for resources/sudo_overcharge.tres. Set before the node
@@ -41,7 +43,12 @@ var state: SudoState
 var _t: TuningScript
 var _press := false
 var _was_online := false
+## In a match: the host's authoritative root state, tracked separately from local countdown ticks.
+var _host_root := false
 var _password_left := 0.0
+var _sfx: AudioStreamPlayer
+
+static var _sfx_streams := {}
 
 
 static func usable_tuning(candidate: Resource) -> TuningScript:
@@ -60,6 +67,16 @@ static func usable_tuning(candidate: Resource) -> TuningScript:
 func _ready() -> void:
 	_t = usable_tuning(tuning)
 	state = SudoState.new(_t)
+	_sfx = AudioStreamPlayer.new()
+	_sfx.name = "SudoSfx"
+	_sfx.bus = _effects_bus()
+	_sfx.volume_db = -2.0
+	add_child(_sfx)
+
+
+func _exit_tree() -> void:
+	if _sfx != null and is_instance_valid(_sfx):
+		_sfx.stop()
 
 
 func tuning_in_use() -> TuningScript:
@@ -98,23 +115,30 @@ func showing_password() -> bool:
 ## match only the host's word counts.
 func local_kill() -> void:
 	if not _online() and state.kill():
+		_play_sfx("sudo_charge")
 		granted.emit()
 
 
 ## A death: root over, the streak and every unused charge gone (in a match the host does the
 ## same and says so).
 func on_death() -> void:
-	var was := state.is_root()
+	var was := _host_root if _online() else state.is_root()
+	_host_root = false
 	state.die()
 	_password_left = 0.0
 	if was:
+		_play_sfx("sudo_expire")
 		ended.emit()
 
 
 ## A respawn: root over, the charges kept.
 func end_root() -> void:
+	var was := _host_root if _online() else state.is_root()
+	_host_root = false
 	_password_left = 0.0
-	if state.end_root():
+	var state_was := state.end_root()
+	if was or state_was:
+		_play_sfx("sudo_expire")
 		ended.emit()
 
 
@@ -123,17 +147,21 @@ func end_root() -> void:
 ## already seen, so the first frame's change to online never wipes it.
 func take_host(charges_now: int, left: float) -> void:
 	_was_online = _online()
-	var was := state.is_root()
+	var was := _host_root
 	var had := state.charges
+	_host_root = left > 0.0
 	state.charges = charges_now
 	state.root_left = left
 	if charges_now > had:
+		_play_sfx("sudo_charge")
 		granted.emit()
-	if left > 0.0 and not was:
+	if _host_root and not was:
 		_password_left = _t.password_s
+		_play_sfx("sudo_activate")
 		activated.emit()
-	elif was and left <= 0.0:
+	elif was and not _host_root:
 		_password_left = 0.0
+		_play_sfx("sudo_expire")
 		ended.emit()
 
 
@@ -155,11 +183,54 @@ func _physics_process(_delta: float) -> void:
 			intent.emit()  # only a request: the host decides
 		elif state.activate():
 			_password_left = _t.password_s
+			_play_sfx("sudo_activate")
 			activated.emit()
-	_password_left = maxf(_password_left - real, 0.0)
-	if state.tick(real):
-		ended.emit()  # alone the timer ends it; in a match the host's word follows
+	if online:
+		_password_left = maxf(_password_left - real, 0.0)
+		# Count down visually between host words without expiring locally before the host says so.
+		if _host_root:
+			state.root_left = maxf(state.root_left - real, 0.001)
+		else:
+			state.root_left = 0.0
+	else:
+		var paused := get_tree() != null and get_tree().paused
+		if not blocked and not paused:
+			_password_left = maxf(_password_left - real, 0.0)
+			if state.tick(real):
+				_play_sfx("sudo_expire")
+				ended.emit()
 
 
 func _online() -> bool:
 	return session != null and is_instance_valid(session) and session.has_method("is_online") and session.is_online()
+
+
+func _play_sfx(method_name: String) -> void:
+	if _sfx == null or not is_instance_valid(_sfx) or not _sfx.is_inside_tree():
+		return
+	var stream := _sfx_stream(method_name)
+	if stream == null:
+		return
+	_sfx.stream = stream
+	_sfx.play()
+
+
+static func _effects_bus() -> StringName:
+	return SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+
+
+static func _sfx_stream(method_name: String) -> AudioStreamWAV:
+	if _sfx_streams.has(method_name):
+		return _sfx_streams[method_name]
+	var stream: AudioStreamWAV = null
+	var sfx_cls: Script = SfxSynth
+	for info in sfx_cls.get_script_method_list():
+		if info.get("name", "") == method_name:
+			var req: int = info.get("args", []).size() - info.get("default_args", []).size()
+			if req == 0:
+				var made: Variant = sfx_cls.call(method_name)
+				if made is AudioStreamWAV:
+					stream = made
+			break
+	_sfx_streams[method_name] = stream
+	return stream

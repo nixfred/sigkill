@@ -39,8 +39,8 @@ void fragment() {
 	if (shown <= 0.001) {
 		discard;
 	}
-	float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));
-	float rim = pow(1.0 - facing, rim_power);
+	float facing = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+	float rim = pow(max(1.0 - facing, 0.0), rim_power);
 	float band = fract(world_pos.y * scan_per_m - daemon_clock * scan_speed);
 	float scan = smoothstep(1.0 - scan_width, 1.0, band);
 	vec3 light = color.rgb * (fill_energy + rim * rim_energy) + scan_color.rgb * scan * scan_energy;

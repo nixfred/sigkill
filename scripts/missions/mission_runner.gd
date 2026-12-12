@@ -63,8 +63,11 @@ signal credits_wanted
 enum State { IDLE, INTRO, RUNNING, FAILED, COMPLETE }
 
 const BreakerPick = preload("res://scripts/ice/breaker_pick.gd")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 const GROUP := "mission_runner"
 const NODE_NAME := "MissionRunner"
+const CUE_GAIN := 0.42
 ## Seconds of the mission's card before its first objective.
 const INTRO_S := 2.6
 ## How near a terminal log the player walks to pick it up, metres (from the player's middle).
@@ -151,6 +154,9 @@ var _targets: Array = []
 ## The credits (C44): rolled for this ending already; where the player goes once they end ("missions" or "free_play").
 var _rolled := false
 var _credits_then := "missions"
+var _end_hold_left := 0.0
+var _cue: AudioStreamPlayer = null
+var _cues := {}
 
 
 func _init() -> void:
@@ -159,6 +165,12 @@ func _init() -> void:
 
 func _ready() -> void:
 	add_to_group(GROUP)
+
+
+func _exit_tree() -> void:
+	if _cue != null and is_instance_valid(_cue):
+		_cue.stop()
+	_cues.clear()
 
 
 ## The runner of the arena `node` is in, or null.
@@ -275,6 +287,7 @@ func begin(d: MissionDef, try: int = 1, force: bool = false) -> bool:
 	_waiting = []
 	unlocked = PackedStringArray()
 	_rolled = false
+	_end_hold_left = 0.0
 	if is_finale(d):
 		CreditsScore.prepare()  # the credits' score made on a worker while the finale plays (C44)
 	for on in _triggers_of(d):
@@ -321,20 +334,20 @@ func begin(d: MissionDef, try: int = 1, force: bool = false) -> bool:
 	return true
 
 
-## Every trigger `d` names: its lines', its transitions', its waves' and its breach's (C37).
+## Every trigger `d` names: its lines', its transitions', its waves', its logs' and its props' (C37).
 static func _triggers_of(d: MissionDef) -> PackedStringArray:
 	var out := PackedStringArray()
-	for item in d.lines + d.transitions + d.waves:
+	for item in d.lines + d.transitions + d.waves + d.logs:
 		var on := str(item.get("on", ""))
 		if on != "" and not out.has(on):
 			out.append(on)
 	for w in d.waves:
-		for key in ["wakes", "sealed", "withdraws", "sheds_on"]:
+		for key in ["wakes", "sealed", "withdraws", "sheds_on", "only_on"]:
 			var on := str(w.get(key, ""))
 			if on != "" and not out.has(on):
 				out.append(on)
 	for p in d.props:
-		for key in ["opens", "lights", "runs", "on", "wakes"]:
+		for key in ["opens", "lights", "runs", "on", "wakes", "dark", "until"]:
 			var on := str(p.get(key, ""))
 			if on != "" and not out.has(on):
 				out.append(on)
@@ -365,8 +378,8 @@ func _restore_arena_daemons() -> void:
 			if is_instance_valid(d) and not d.is_queued_for_deletion():
 				d.queue_free()  # still a target as it leaves the tree, so whatever keeps a list of them lets go of it
 	for entry in _parked:
-		var dummy: Node3D = entry[0]
-		var home: Node = entry[1]
+		var dummy = entry[0]
+		var home = entry[1]
 		if not is_instance_valid(dummy) or not is_instance_valid(home):
 			continue
 		dummy.reparent(home)
@@ -392,6 +405,10 @@ func _targets_changed() -> void:
 
 ## Its stage (C37): its vents and walls up, its waves waiting for their triggers.
 func _make_stage(d: MissionDef) -> void:
+	if stage != null and is_instance_valid(stage):
+		stage.clear_props()
+		stage.queue_free()
+		stage = null
 	stage = MissionStage.new()
 	stage.place = place
 	stage.world = world
@@ -417,9 +434,13 @@ func _make_stage(d: MissionDef) -> void:
 	stage.hit_counted.connect(func(id: String, n: int) -> void: _fire("hit:%s:%d" % [id, n]))
 	stage.reaped.connect(_on_reaped)
 	stage.shell_down.connect(func() -> void: line_said.emit("feed", FEED_KILL))
-	line_said.connect(func(who: String, text: String) -> void:
-		if who == "tilde" and stage != null and is_instance_valid(stage):
-			stage.type_line(text))  # M6: `~`'s lines type themselves on the shell's screen too
+	if not line_said.is_connected(_on_tilde_line):
+		line_said.connect(_on_tilde_line)  # M6: `~`'s lines type themselves on the shell's screen too
+
+
+func _on_tilde_line(who: String, text: String) -> void:
+	if who == "tilde" and stage != null and is_instance_valid(stage):
+		stage.type_line(text)
 
 
 ## A daemon of its waves hung up by SIGHUP (M6): the hup beat counts it.
@@ -438,14 +459,17 @@ func _on_hung_up(dummy: Node3D) -> void:
 		_objective_done()
 
 
-## A shot met one of its daemons (M7): a refused one said for the HUD; the hit beat counts its weapon's, landed or not.
+## A shot met one of its daemons (M7): a refused one said for the HUD; the hit beat counts its weapon's landing hits
+## (or refused hits when the objective's word is "sent", e.g. SIGTERM on the shell).
 func _on_struck(dummy: Node3D, source: String, landed: bool) -> void:
-	if not landed:
+	if not landed and source != "sigkill_rail":
 		refused.emit(source)
 	if state != State.RUNNING:
 		return
 	var o := objective()
 	if o.get("kind") != "hit" or str(o.get("weapon", "")) != source:
+		return
+	if not landed and str(o.get("word", "")) != "sent":
 		return
 	var of: Array = o.get("of", [])
 	if not of.is_empty() and not of.has(str(dummy.get_meta(&"wave", ""))):
@@ -561,6 +585,16 @@ func running() -> bool:
 	return state == State.INTRO or state == State.RUNNING
 
 
+## True while the mission's post-completion hold beat is playing before the end screen opens.
+func in_end_hold() -> bool:
+	return state == State.COMPLETE and _end_hold_left > 0.0
+
+
+## True once a mission has finished (either complete or failed) in this arena.
+func is_ended() -> bool:
+	return state == State.COMPLETE or state == State.FAILED
+
+
 ## The objective running now, or {}.
 func objective() -> Dictionary:
 	if def == null or index < 0 or index >= def.objectives.size():
@@ -631,29 +665,44 @@ func engaged() -> bool:
 
 
 func _physics_process(delta: float) -> void:
-	_step_waiting(delta)
+	if state == State.COMPLETE and _end_hold_left > 0.0:
+		_end_hold_left = maxf(_end_hold_left - delta, 0.0)
 	if not running():
+		_step_waiting(delta)
+		if stage != null and is_instance_valid(stage):
+			stage.held = false
+			stage.paused = false
 		return
 	if _online():
 		end_here()
 		free_play()  # P1: and its district and daemons go with it, the plain arena back under the match
 		return
+	var is_engaged := engaged()
 	if state == State.INTRO:
+		# Shield during the intro card so opening packs never damage or kill the player before control begins.
+		if life != null and is_instance_valid(life):
+			life.shield(HELD_SHIELD_S)
 		if stage != null and is_instance_valid(stage):
 			stage.held = true  # its clocks wait for play (M5: a job scheduled on "start" counts from the first objective)
+			stage.paused = not is_engaged
+		if not is_engaged:
+			return
+		_step_waiting(delta)
 		intro_left -= delta
 		if intro_left <= 0.0:
 			state = State.RUNNING
 			_next_objective()
 		return
-	var held := not engaged()
+	var held := not is_engaged
 	if stage != null and is_instance_valid(stage):
 		stage.held = held  # M3: its loop holds with its clock (no pass, no fork, no cache filling)
+		stage.paused = held
 	if held:
 		# Its clock held (the Esc menu, a box, the mouse let go): nothing can fail it behind its own menu.
 		if life != null and is_instance_valid(life):
 			life.shield(HELD_SHIELD_S)
 		return
+	_step_waiting(delta)
 	clock += delta
 	for at in _timed:
 		if not _fired.has(at[0]) and clock >= at[1]:
@@ -691,6 +740,9 @@ func _physics_process(delta: float) -> void:
 			if sudo != null and sudo.state != null and sudo.is_root():
 				progress = 1.0
 				_objective_done()
+		"hup":
+			if not o.has("prop") and stage != null and is_instance_valid(stage):
+				stage.ensure_hup_targets(o.get("of", []), maxi(ceili(need() - progress), 0), delta)
 
 
 func _pick_up_logs() -> void:
@@ -705,6 +757,7 @@ func _pick_up_logs() -> void:
 		if player.global_position.distance_to(p.global_position) <= PICKUP_M:
 			p.take()
 			logs_found.append(log_id)
+			_play_cue("log_found")
 			log_found.emit(def.log_of(log_id))
 			_fire("log:" + log_id)
 			if not running():
@@ -755,6 +808,16 @@ func _next_objective() -> void:
 			progressed.emit(index)
 			if progress >= need():
 				_done_if.call_deferred(index)
+	elif running() and o.get("kind") == "hit" and str(o.get("word", "")) != "sent" and stage != null and is_instance_valid(stage) and not o.get("of", []).is_empty():
+		var all_cleared := true
+		for wid in o["of"]:
+			if stage.wave_state(str(wid)) != "cleared":
+				all_cleared = false
+				break
+		if all_cleared:
+			progress = need()
+			progressed.emit(index)
+			_done_if.call_deferred(index)
 
 
 ## Objective `i` done, if it is still the one running and has all it needs (M2: its count met before it began).
@@ -772,6 +835,7 @@ func _objective_done() -> void:
 			carried.append(w)
 			handed.emit(w)
 	_carry()
+	_play_cue("objective_done")
 	objective_done.emit(index)
 	_fire("done:" + str(o["id"]))
 	if running():
@@ -838,17 +902,23 @@ func _fail(why: String) -> void:
 	_waiting.clear()  # a beat's waited lines (M3) are its own: none said over the fail card
 	if stage != null and is_instance_valid(stage):
 		stage.stop()
+	if ice != null and is_instance_valid(ice):
+		ice.withdraw_black()
 	reason = why
 	result = {"seconds": clock, "kills": kills, "logs": logs_found.size(), "logs_total": def.logs.size(), "attempt": attempt, "reason": why}
 	_clear_world()
+	_play_cue("failed")
 	_fire("fail")
 	failed.emit(why)
 
 
 func _complete() -> void:
 	state = State.COMPLETE
+	_end_hold_left = def.end_hold_s if def != null else 0.0
 	if stage != null and is_instance_valid(stage):
 		stage.stop()
+	if ice != null and is_instance_valid(ice):
+		ice.withdraw_black()
 	# Its weapons are told as its end screen comes up, not over the place's last beat (C37).
 	UnlockToast.hold(def.end_hold_s)
 	_pending = ""
@@ -858,6 +928,7 @@ func _complete() -> void:
 	if life != null and is_instance_valid(life):
 		life.shield(SHIELD_S)
 	_clear_world()
+	_play_cue("completed")
 	_fire("complete")
 	completed.emit(result)
 
@@ -929,7 +1000,7 @@ func _clear_world() -> void:
 
 ## The same mission again, as its next try: the arena reloaded into it.
 func retry() -> void:
-	if def == null:
+	if def == null or _mount != "":
 		return
 	queue(def.id, attempt + 1)
 	_reload("$ " + def.title)
@@ -937,6 +1008,8 @@ func retry() -> void:
 
 ## The mission after this one, from its first try; after the finale (M7), the credits instead.
 func next_mission() -> void:
+	if _mount != "":
+		return
 	if def != null and def.next == "" and is_finale(def):
 		roll_credits("missions")
 		return
@@ -979,6 +1052,8 @@ func after_credits() -> void:
 
 ## Back to the Missions screen, over a fresh arena.
 func to_missions() -> void:
+	if _mount != "":
+		return
 	clear_pending()
 	_after = AFTER_MISSIONS
 	_reload("$ ls -l /campaign")
@@ -986,6 +1061,8 @@ func to_missions() -> void:
 
 ## Back to plain arena play, in a fresh arena.
 func free_play() -> void:
+	if _mount != "":
+		return
 	clear_pending()
 	_reload("$ exit")
 
@@ -999,22 +1076,67 @@ func end_here() -> void:
 		_pending = ""
 		_pending_try = 1
 	state = State.IDLE
+	_end_hold_left = 0.0
 	_clear_world()
 	_waiting = []
+	if line_said.is_connected(_on_tilde_line):
+		line_said.disconnect(_on_tilde_line)
+	for dummy in _targets:
+		if is_instance_valid(dummy) and dummy.has_signal("downed") and dummy.downed.is_connected(_on_downed):
+			dummy.downed.disconnect(_on_downed)
+	_targets.clear()
+	if life != null and is_instance_valid(life):
+		if life.died.is_connected(_on_died):
+			life.died.disconnect(_on_died)
+		if life.flatlined.is_connected(_on_flatlined):
+			life.flatlined.disconnect(_on_flatlined)
 	carried = PackedStringArray()
 	_carry()
 	_gate(false)
 	if stage != null and is_instance_valid(stage):
 		stage.stop()
+		stage.clear_props()
 	_restore_arena_daemons()
 	if rounds != null and is_instance_valid(rounds) and rounds.has_method("hold"):
 		rounds.hold(false)
 	if ice != null and is_instance_valid(ice):
+		ice.withdraw_black()
 		ice.stand_down = false
 		ice.set_staged(false)
 	if breakers != null and is_instance_valid(breakers) and breakers.has_method("set_staged"):
 		breakers.set_staged(false)
+	def = null
 	ended.emit()
+
+
+func _play_cue(kind: String) -> void:
+	if not is_inside_tree():
+		return
+	if _cue == null or not is_instance_valid(_cue):
+		_cue = AudioStreamPlayer.new()
+		_cue.name = "MissionCue"
+		_cue.bus = SettingsApply.bus_or_master(SettingsApply.EFFECTS)
+		_cue.volume_db = SfxSynth.volume_db(CUE_GAIN)
+		add_child(_cue)
+	if not _cues.has(kind):
+		var cue_kind: String = kind
+		match kind:
+			"objective_done":
+				cue_kind = "objective"
+			"log_found":
+				cue_kind = "stage"
+			"completed":
+				cue_kind = "complete"
+			"failed":
+				cue_kind = "fail"
+		var stream: AudioStreamWAV = SfxSynth.campaign_cue(cue_kind)
+		_cues[kind] = stream
+	var clip: AudioStream = _cues[kind]
+	if clip != null:
+		if _cue.playing:
+			_cue.stop()
+		_cue.stream = clip
+		_cue.play()
 
 
 func _reload(label: String) -> void:

@@ -159,7 +159,8 @@ func hup_look() -> HupLook:
 ## Its look follows its confusion: made the first time it has one, then told each frame.
 func _show_hup() -> void:
 	var phase := hup_phase() if not broken else 0
-	if _hup_look == null:
+	if _hup_look == null or not is_instance_valid(_hup_look):
+		_hup_look = null
 		if phase == 0 or art == null:
 			return
 		_hup_look = HupLook.of(art)
@@ -198,6 +199,7 @@ func _land(damage: float, point: Vector3, direction: Vector3, source: String, sh
 		_hurt(point, direction)
 		return true
 	_health = 0.0
+	credited = shooter == 0
 	if shooter == 0 and self is IceBarrier:
 		Progress.judged_feat(self, "ice_walls")  # an ICE wall broken by this machine's own player (C33)
 	_break(point, direction)
@@ -206,10 +208,10 @@ func _land(damage: float, point: Vector3, direction: Vector3, source: String, sh
 
 ## chmod 000's beam on it for `seconds` (C29): its freeze meter builds; true when that froze it just now.
 ## Never once broken, never on a joiner (the host judges), never a wall (no frost).
-func chill(seconds: float, _point: Vector3 = Vector3.INF, _direction: Vector3 = Vector3.ZERO, _source: String = "") -> bool:
+func chill(seconds: float, _point: Vector3 = Vector3.INF, _direction: Vector3 = Vector3.ZERO, _source: String = "", freeze_tuning: FreezeTuning = null) -> bool:
 	if frost == null or broken or director == null or not director.decides():
 		return false
-	var froze := frost.beam(seconds)
+	var froze: bool = frost.beam(seconds, freeze_tuning)
 	if froze:
 		art.frozen = true
 		_on_frozen()
@@ -334,6 +336,8 @@ func take_health(health_now: float, is_broken: bool) -> void:
 		return
 	if health_now < _health - 0.001:
 		art.flash()
+		if voice != null:
+			voice.hit()
 	_health = clampf(health_now, 0.0, max_health)
 	_show_health()
 

@@ -31,6 +31,8 @@ signal finished(why: String)
 
 const WeaponDefScript = preload("res://scripts/weapons/weapon_def.gd")
 const Palette = preload("res://scripts/palette.gd")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 ## Every mine node is in this group, every run's ring in the next: the tests count them.
 const GROUP := &"cron_mine"
 const RING_GROUP := &"cron_ring"
@@ -93,8 +95,13 @@ var _stud_glow: StandardMaterial3D
 var _countdown: MeshInstance3D
 var _label: Label3D
 var _body: StaticBody3D
+var _sfx: AudioStreamPlayer3D
+var _ticked_run := -1
+var _armed := false
 var _fading := 0.0
 var _done := false
+
+static var _sfx_streams := {}
 
 
 ## A mine of `weapon` under `root_node` (the arena) at `at` stuck to a surface with `normal`
@@ -112,6 +119,7 @@ static func spawn(root_node: Node, weapon: WeaponDefScript, at: Vector3, surface
 	mine.judge = judged
 	mine.runs_total = left
 	mine.runs_left = left
+	mine._armed = armed
 	mine.next_at = weapon.run_interval_s if armed else weapon.arm_s
 	field_of(root_node).add_child(mine)
 	mine.global_position = at
@@ -153,6 +161,11 @@ const FEET_REACH_M := 0.5
 
 func _ready() -> void:
 	add_to_group(GROUP)
+
+
+func _exit_tree() -> void:
+	if _sfx != null and is_instance_valid(_sfx):
+		_sfx.stop()
 
 
 ## The stud, its countdown ring, its schedule text and (deciding) its hit volume.
@@ -205,6 +218,17 @@ func build() -> void:
 		shape.shape = sphere
 		_body.add_child(shape)
 		add_child(_body)
+	_sfx = AudioStreamPlayer3D.new()
+	_sfx.name = "MineSfx"
+	_sfx.bus = _effects_bus()
+	_sfx.unit_size = 8.0
+	add_child(_sfx)
+	if not _armed:
+		var plant_stream := _sfx_stream("cron_plant")
+		if plant_stream != null:
+			_sfx.stream = plant_stream
+			_sfx.volume_db = -3.0
+			_sfx.play()
 	_show()
 
 
@@ -250,8 +274,8 @@ func _physics_process(delta: float) -> void:
 	if authoritative:
 		if age >= next_at - TIME_EPS:
 			_run(global_position)
-	elif age >= next_at + def.run_interval_s + def.blast_wait_s and runs_left <= 1:
-		_end(DONE)  # the word of its last run never came, a whole interval past the guess
+	elif age >= next_at + def.run_interval_s + def.blast_wait_s:
+		_end(DONE)  # the host's word never came, a whole interval past the guess
 	_show()
 
 
@@ -308,12 +332,20 @@ func _show() -> void:
 	_label.text = SCHEDULE % [_seconds(def.run_interval_s), runs_left]
 	if why != "":
 		return
-	var wait := def.arm_s if run_ages.is_empty() else def.run_interval_s
+	var wait := def.arm_s if not _armed and run_ages.is_empty() else def.run_interval_s
 	var to_go := maxf(next_at - age, 0.0)
 	var share := clampf(to_go / wait, 0.0, 1.0) if wait > 0.0 else 0.0
 	_countdown.basis = _flat.scaled(Vector3.ONE * maxf(share, COUNTDOWN_LEAST))
 	_countdown.visible = share > 0.0
 	_stud_glow.emission_energy_multiplier = BRIGHT_ENERGY if to_go <= def.telegraph_s else STUD_ENERGY
+	if to_go <= def.telegraph_s and to_go > 0.0 and _ticked_run != run_ages.size():
+		_ticked_run = run_ages.size()
+		if _sfx != null and _sfx.is_inside_tree():
+			var tick_stream := _sfx_stream("cron_tick")
+			if tick_stream != null:
+				_sfx.stream = tick_stream
+				_sfx.volume_db = -2.0
+				_sfx.play()
 
 
 ## The run's blast ring at `at`, growing out to the blast's radius and fading over blast_ring_s.
@@ -338,11 +370,42 @@ func _ring(at: Vector3) -> void:
 	get_parent().add_child(ring)
 	ring.global_position = at
 	ring.basis = _flat.scaled(Vector3.ONE * RING_START)
+	var blast_stream := _sfx_stream("cron_blast")
+	if blast_stream != null:
+		var p := AudioStreamPlayer3D.new()
+		p.stream = blast_stream
+		p.bus = _effects_bus()
+		p.unit_size = 12.0
+		p.volume_db = -1.0
+		ring.add_child(p)
+		ring.tree_exiting.connect(p.stop)
+		p.play()
 	var tween := ring.create_tween()
 	tween.set_parallel(true)
 	tween.tween_property(ring, "scale", Vector3.ONE, def.blast_ring_s)
 	tween.tween_property(mat, "albedo_color:a", 0.0, def.blast_ring_s)
 	tween.chain().tween_callback(ring.queue_free)
+
+
+static func _effects_bus() -> StringName:
+	return SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+
+
+static func _sfx_stream(method_name: String) -> AudioStreamWAV:
+	if _sfx_streams.has(method_name):
+		return _sfx_streams[method_name]
+	var stream: AudioStreamWAV = null
+	var sfx_cls: Script = SfxSynth
+	for info in sfx_cls.get_script_method_list():
+		if info.get("name", "") == method_name:
+			var req: int = info.get("args", []).size() - info.get("default_args", []).size()
+			if req == 0:
+				var made: Variant = sfx_cls.call(method_name)
+				if made is AudioStreamWAV:
+					stream = made
+			break
+	_sfx_streams[method_name] = stream
+	return stream
 
 
 ## Seconds as the schedule writes them: "2" for 2.0, "1.5" for 1.5.

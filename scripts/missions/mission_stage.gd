@@ -96,6 +96,9 @@ const SEED_TRIES := 400
 ## Seconds a parent's epitaph (its owner field) stays over where it stood (M2).
 const EPITAPH_S := 4.2
 const Palette = preload("res://scripts/palette.gd")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
+const CUE_GAIN := 0.45
 
 var def: MissionDef = null
 var world: RuinsWorld = null
@@ -109,6 +112,8 @@ var stopped := false
 ## Its runner's clock held (M3: the Esc menu up, the mouse let go): its loop holds with it, no pass, no fork and no cache
 ## filling, so nothing fails the mission behind its own menu.
 var held := false
+## Fully paused (Esc menu / PauseMenu / mouse released): freezes waves, timed beats, shell typing, doors and cache field.
+var paused := false
 ## Every daemon it made, in order, and how many of them.
 var made: Array = []
 ## Its parent's dummy (M2), once it stands, and how many of its children init reaped when it went down.
@@ -170,6 +175,15 @@ var _boss_wave := {}
 var _shed_left := 0.0
 var sheds_made: Array = []
 var _hits := {}
+var _hup_replenish_wait := 0.0
+var _cue: AudioStreamPlayer = null
+var _cues := {}
+
+
+func _exit_tree() -> void:
+	if _cue != null and is_instance_valid(_cue):
+		_cue.stop()
+	_cues.clear()
 
 
 ## Builds `d`'s set pieces here: its vents and its walls (its waves wait for their triggers).
@@ -288,6 +302,11 @@ func fire(trigger: String) -> void:
 			for dummy in wave["alive"]:
 				if is_instance_valid(dummy):
 					dummy.sealed = false
+		if str(w.get("only_on", "")) == trigger:
+			var allow := PackedStringArray(w.get("only", []))
+			for dummy in wave["alive"]:
+				if is_instance_valid(dummy):
+					dummy.only_from = allow
 	if not _loop.is_empty() and str(_loop.get("runs", "")) == trigger:
 		_run_loop()
 	for p in def.props:
@@ -319,9 +338,9 @@ func fire(trigger: String) -> void:
 		var after := float(p.get("after", 0.0))
 		if str(p.get("opens", "")) == trigger:
 			if after > 0.0:
-				_timed.append([after, world.open_breach])  # M6: the floor gives way a beat after the word
+				_timed.append([after, _open_breach])  # M6: the floor gives way a beat after the word
 			else:
-				world.open_breach()
+				_open_breach()
 		if str(p.get("lights", "")) == trigger:
 			if after > 0.0:
 				_timed.append([after, world.light_remnant])
@@ -332,6 +351,65 @@ func fire(trigger: String) -> void:
 ## No more daemons: its waves stop where they are (those standing stay).
 func stop() -> void:
 	stopped = true
+
+
+## Releases stage set-piece children cleanly when a mission ends where it stands (without freeing the stage node itself).
+func clear_props() -> void:
+	stopped = true
+	_timed.clear()
+	_pickups_due.clear()
+	_shell_queue.clear()
+	_shell_text = ""
+	if _cue != null and is_instance_valid(_cue):
+		_cue.stop()
+	for id in _vents:
+		var v = _vents[id]
+		if v != null and is_instance_valid(v):
+			v.queue_free()
+	_vents.clear()
+	for w in _walls:
+		if w != null and is_instance_valid(w):
+			w.queue_free()
+	_walls.clear()
+	for d in _doors:
+		if d != null and is_instance_valid(d):
+			d.queue_free()
+	_doors.clear()
+	for l in _shell_labels:
+		if l != null and is_instance_valid(l):
+			l.queue_free()
+	_shell_labels.clear()
+	if _threads != null and is_instance_valid(_threads):
+		_threads.queue_free()
+	_threads = null
+	if _board_label != null and is_instance_valid(_board_label):
+		_board_label.queue_free()
+	_board_label = null
+
+
+func _open_breach() -> void:
+	if world != null and is_instance_valid(world):
+		world.open_breach()
+	_play_cue("breach_open")
+
+
+func _play_cue(kind: String) -> void:
+	if not is_inside_tree():
+		return
+	if _cue == null or not is_instance_valid(_cue):
+		_cue = AudioStreamPlayer.new()
+		_cue.name = "StageCue"
+		_cue.bus = SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+		_cue.volume_db = SfxSynth.volume_db(CUE_GAIN)
+		add_child(_cue)
+	if not _cues.has(kind):
+		var stream: AudioStreamWAV = SfxSynth.campaign_cue(kind)
+		if stream == null:
+			stream = SfxSynth.breaker("brute" if kind == "breach_open" else "cycle")
+		_cues[kind] = stream
+	if _cues[kind] != null:
+		_cue.stream = _cues[kind]
+		_cue.play()
 
 
 ## Vent `id`, or null.
@@ -417,6 +495,14 @@ func _start_if_waiting(id: String) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	var f := _field()
+	if f != null:
+		f.held = paused
+	for door in _doors:
+		if is_instance_valid(door):
+			door.held = paused
+	if paused:
+		return
 	_step_timed(delta)
 	_step_loop(delta)
 	_step_sheds(delta)
@@ -448,7 +534,8 @@ func _physics_process(delta: float) -> void:
 				if wave["wait"] <= 0.0:
 					_climb_out(id)
 					wave["wait"] = float(w.get("every", MissionDef.WAVE_EVERY_S))
-					if int(wave["next"]) >= int(w["count"]):
+					var limit: int = int(wave.get("limit", w["count"]))
+					if int(wave["next"]) >= limit:
 						wave["state"] = "out"
 			"out":
 				if _alive(wave) == 0:
@@ -456,6 +543,43 @@ func _physics_process(delta: float) -> void:
 					wave_cleared.emit(id)
 		if not wave["awake"] and wave["state"] != "waiting" and _stirred(wave):
 			_wake(id)
+
+
+## Keeps a daemon SIGHUP objective (M6) from softlocking if watchers are killed before being hung up.
+func ensure_hup_targets(wave_ids: Array, remaining: int, delta: float) -> void:
+	if stopped or held or paused or remaining <= 0 or wave_ids.is_empty():
+		return
+	var alive_total := 0
+	var unspawned_total := 0
+	var pick_id := ""
+	var pick_alive := 999999
+	for wid_v in wave_ids:
+		var wid := str(wid_v)
+		if not _waves.has(wid):
+			continue
+		var wave: Dictionary = _waves[wid]
+		var w: Dictionary = wave["def"]
+		var a := _alive(wave)
+		alive_total += a
+		if wave["state"] == "waiting":
+			unspawned_total += int(w.get("count", 0))
+		elif wave["state"] == "running":
+			var limit: int = int(wave.get("limit", w.get("count", 0)))
+			unspawned_total += maxi(limit - int(wave["next"]), 0)
+		elif a < pick_alive:
+			pick_alive = a
+			pick_id = wid
+	if alive_total + unspawned_total >= remaining or alive_total >= mini(remaining, 3) or pick_id == "":
+		_hup_replenish_wait = 0.0
+		return
+	_hup_replenish_wait -= delta
+	if _hup_replenish_wait > 0.0:
+		return
+	var pick_wave: Dictionary = _waves[pick_id]
+	_hup_replenish_wait = float(pick_wave["def"].get("every", MissionDef.WAVE_EVERY_S))
+	var spawned_watcher := _climb_out(pick_id)
+	if spawned_watcher != null:
+		pick_wave["state"] = "out"
 
 
 func _alive(wave: Dictionary) -> int:
@@ -531,7 +655,11 @@ func _climb_out(id: String, off: Vector3 = Vector3.INF) -> Node3D:
 	dummy.set_meta(&"wave", id)
 	dummy.sealed = str(w.get("sealed", "")) != "" and not _fired.has(str(w.get("sealed", "")))
 	dummy.hit_cap = float(w.get("hit_cap", 0.0))
-	dummy.only_from = PackedStringArray(w.get("only", []))  # M7: the shell takes only kill -9
+	var only_on := str(w.get("only_on", ""))
+	if only_on != "" and not _fired.has(only_on):
+		dummy.only_from = PackedStringArray(["__sealed__"])  # M7: sealed against early kill -9 until its designated beat
+	else:
+		dummy.only_from = PackedStringArray(w.get("only", []))  # M7: the shell takes only kill -9
 	dummy.tag_hidden = not wave["awake"] or w.get("tagged", true) == false  # a sleeper unlabelled until it wakes; a crowd never
 	dummy.struck.connect(_on_struck)
 	targets.add_child(dummy)
@@ -626,6 +754,11 @@ func _on_out(dummy: Node3D) -> void:
 	if reaped_count >= 0 and dummy != parent and (_reaps == "any" or MissionRunner.kind_of(dummy) == _reaps):
 		dummy.reap()  # still climbing out as its parent went down (M2): reaped as it stands
 		return
+	if dummy.has_meta(&"core"):
+		var core = dummy.get_meta(&"core")
+		if (loop_broken_now and (boss == null or core != boss)) or not is_instance_valid(core) or (core.has_method("is_alive") and not core.is_alive()):
+			dummy.reap()  # loop fork / shed child still climbing when its core died or loop broke (M3/M7)
+			return
 	var wave: Dictionary = _waves.get(str(dummy.get_meta(&"wave", "")), {})
 	if not wave.is_empty() and not wave["awake"]:
 		return
@@ -831,23 +964,37 @@ func _step_jobs(delta: float) -> void:
 		var runs: Array = p.get("waves", [])
 		var total := runs.size() + (1 if str(p.get("fails", "")) != "" else 0)
 		var n: int = job["run"]
-		job["run"] = n + 1
 		if n < runs.size():
+			job["run"] = n + 1
 			var wid := str(runs[n])
 			if _waves.has(wid) and _waves[wid]["state"] == "waiting":
 				_start(wid)
 			job_ran.emit(str(id), n + 1, total)
 			if n + 1 < total:
 				job["left"] = float(p["every"])
+			elif str(p.get("until", "")) != "" and str(p.get("fails", "")) == "":
+				# Keepalive job (M5): stays live until its "until" trigger fires so root charge can never dry up.
+				job["left"] = float(p["every"])
 			else:
 				job["live"] = false
 				job["done"] = true
 				job["left"] = -1.0
-		else:
+		elif str(p.get("fails", "")) != "":
+			job["run"] = n + 1
 			job["live"] = false
 			job["done"] = true
 			job["left"] = -1.0
 			job_due.emit(str(id), str(p["fails"]))
+		elif str(p.get("until", "")) != "" and not runs.is_empty():
+			var wid := str(runs[runs.size() - 1])
+			if _waves.has(wid):
+				var wave: Dictionary = _waves[wid]
+				var need_alive := maxi(int(wave["def"].get("count", 3)) - _alive(wave), 0)
+				if need_alive > 0 and wave["state"] != "running":
+					wave["limit"] = int(wave["next"]) + need_alive
+					wave["state"] = "running"
+					wave["wait"] = 0.0
+			job["left"] = float(p["every"])
 	if _board_label != null:
 		var line := ""
 		var soonest := INF
@@ -974,7 +1121,13 @@ func _step_sheds(delta: float) -> void:
 	_shed_left = float(_boss_wave.get("shed_every", MissionDef.SHED_EVERY.x))
 	var wave: Dictionary = _waves[sheds_id]
 	if int(wave["next"]) >= int(wave["def"]["count"]):
-		return
+		# Never let the boss fight run dry of ult meter fodder: if all non-shed, non-ICE adds are gone, keep shedding.
+		var other_alive := 0
+		for d in made:
+			if is_instance_valid(d) and not d.is_queued_for_deletion() and d != boss and not (d is IcePiece) and not sheds_made.has(d) and (d.is_alive() or (d.has_method("climbing") and d.climbing())):
+				other_alive += 1
+		if other_alive > 0:
+			return
 	var standing_now := sheds_made.filter(func(c): return is_instance_valid(c) and (c.is_alive() or c.climbing())).size()
 	if standing_now >= int(_boss_wave.get("shed_standing", 1)):
 		return

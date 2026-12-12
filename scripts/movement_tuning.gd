@@ -94,6 +94,24 @@ extends Resource
 ## Falling below this height respawns the player, in metres.
 @export var fall_respawn_height: float = -30.0
 
+## Kinesthetics defaults (plain vars, not exported, so resources/movement_tuning.tres stays compatible).
+## Grace window after stepping off a ledge where jumping still fires, in seconds.
+var coyote_s: float = 0.11
+## Grace window before landing where an early jump press fires on touchdown, in seconds.
+var jump_buffer_s: float = 0.11
+## Subtle camera banking when strafing, in degrees (follows head_bob_enabled).
+var strafe_roll_degrees: float = 1.8
+## Subtle camera banking while sliding, in degrees (follows head_bob_enabled).
+var slide_roll_degrees: float = 3.0
+## Easing rate for camera banking, per second.
+var roll_smoothing: float = 12.0
+## Maximum subtle downward camera dip on a hard landing, in metres (follows head_bob_enabled).
+var land_dip_max_m: float = 0.085
+## Easing rate for landing camera dip recovery, per second.
+var land_dip_smoothing: float = 16.0
+## Nonlinear right-stick blend (0 linear, 1 cubic; full tilt 1.0 stays exact 1.0).
+var stick_curve_blend: float = 0.65
+
 ## Fields that must be finite and 0 or more. Negative rates would make easing diverge and
 ## negative frictions would speed the player up instead of slowing them down.
 const NON_NEGATIVE := [

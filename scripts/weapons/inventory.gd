@@ -174,11 +174,12 @@ func try_throw(slot: int) -> String:
 	return ""
 
 
-## Every thrown weapon's bombs back to full (a new round, C19).
+## Every thrown weapon's bombs back to full (a new round, C19), clearing any charge timer.
 func refill_thrown() -> void:
 	for i in defs.size():
 		if defs[i].is_thrown():
 			mags[i] = defs[i].magazine_size
+			recharges[i] = 0.0
 
 
 ## The drawn weapon.

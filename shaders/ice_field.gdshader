@@ -35,7 +35,8 @@ float h(float x) {
 
 void fragment() {
 	float t = daemon_clock;
-	float rim = pow(1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0), 2.0);
+	float rim_t = max(1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0), 0.0);
+	float rim = rim_t * rim_t;
 	// A hexagonal-ish lattice over the dome: three families of lines on the sphere.
 	vec3 d = dir * lattice_cells;
 	float a = abs(fract(d.x + d.y * 0.5) - 0.5);

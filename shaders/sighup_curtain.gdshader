@@ -28,7 +28,7 @@ void vertex() {
 void fragment() {
 	float h = clamp(local.y / height_m + 0.5, 0.0, 1.0);
 	float a = atan(local.z, local.x);
-	float rise = pow(1.0 - h, 2.2);
+	float rise = pow(max(1.0 - h, 0.0), 2.2);
 	// Thin lines of interference climbing it, warped round it.
 	float bars = smoothstep(0.88, 1.0, fract(h * 14.0 - age * 6.0 + 0.25 * sin(a * 7.0 + age * 9.0)));
 	// The carrier's trace, low round it.

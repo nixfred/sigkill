@@ -31,6 +31,7 @@ const Palette = preload("res://scripts/palette.gd")
 const NetSession = preload("res://scripts/net/net_session.gd")
 const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 const SettingsFile = preload("res://scripts/settings/settings_file.gd")
+const GuideLink = preload("res://scripts/guide/guide_link.gd")
 ## The game's own flag that starts the opener (C38) as the arena loads, from the Esc menu, as if picked there: for
 ## the tests and the captures. The first launch's own (C42: the card, then the opener once) is the Esc menu's.
 const OPENER_FLAG := "--opener"
@@ -102,6 +103,27 @@ func _ready() -> void:
 	var life := SoloLife.new()
 	life.player = _player
 	add_child(life)
+	life.hurt.connect(func(_amount: float, hp: float, _by: Node):
+		if is_instance_valid(_player) and _player.has_method("set_health_ratio"):
+			_player.set_health_ratio(hp / maxf(life.max_health(), 1.0)))
+	life.died.connect(func(_cause: String):
+		if is_instance_valid(_player):
+			if _player.has_method("set_health_ratio"):
+				_player.set_health_ratio(1.0)
+			if not life.flatlined_now and _player.has_method("play_death_sfx"):
+				_player.play_death_sfx())
+	life.flatlined.connect(func(_cause: String):
+		if is_instance_valid(_player):
+			if _player.has_method("set_health_ratio"):
+				_player.set_health_ratio(1.0)
+			if _player.has_method("play_flatline_sfx"):
+				_player.play_flatline_sfx())
+	life.respawned.connect(func():
+		if is_instance_valid(_player):
+			if _player.has_method("set_health_ratio"):
+				_player.set_health_ratio(1.0)
+			if _player.has_method("play_respawn_sfx"):
+				_player.play_respawn_sfx())
 	var director := DaemonDirector.new()
 	director.player = _player
 	director.life = life
@@ -410,6 +432,8 @@ func apply_quality() -> void:
 	var ruins := get_node_or_null("Arena/" + RuinsWorld.NODE_NAME) as RuinsWorld
 	if ruins != null:
 		ruins.apply_quality(g)
+	if _player != null and is_instance_valid(_player) and _player.has_method("apply_beam_quality"):
+		_player.apply_beam_quality()
 
 
 func _on_setting_changed(section: String, key: String) -> void:
@@ -426,8 +450,17 @@ func _on_setting_changed(section: String, key: String) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("reset_arena") and not _hud.is_typing():
+		if _player.input_blocked or _hud.net_hud().is_open():
+			return
+		var runner: MissionRunner = MissionRunner.of(self)
+		if runner != null and runner.in_end_hold():
+			return
+		if runner != null and runner.state == MissionRunner.State.FAILED:
+			runner.retry()
+			return
 		if MissionRunner.pending() != "":
 			MissionRunner.mark_fade()  # R mid-mission: its next try comes in from black (C36)
+		GuideLink.mark_reloading()
 		get_tree().reload_current_scene()
 
 
@@ -450,6 +483,8 @@ func _credit_kill(dummy: Node3D) -> void:
 		# Player 2's kill in co-op (W6): its own sudo count; the unlocks are player 1's profile's, earned by player 1.
 		if coop.player2 != null and is_instance_valid(coop.player2):
 			coop.player2.on_dummy_downed()
+			if coop.player2.has_method("play_kill_sfx"):
+				coop.player2.play_kill_sfx()
 		_hud.note_kill()
 		return
 	if dummy.get("killed_with") == CoverDrone.SOURCE:
@@ -460,6 +495,8 @@ func _credit_kill(dummy: Node3D) -> void:
 		return  # a world mode's kill past its share (W2): on the screen, but no sudo charge or feat toward an unlock
 	if dummy.get("credited") != false:
 		_player.on_dummy_downed()  # alone, a kill toward a sudo charge (C22)
+		if _player.has_method("play_kill_sfx"):
+			_player.play_kill_sfx()
 		_hud.note_kill()
 		# This player's kill, judged here (alone, or hosting): a feat toward its unlocks (C33).
 		var weapon = dummy.get("killed_with")
@@ -486,6 +523,8 @@ func _notification(what: int) -> void:
 		OpenerScore.cancel()  # quitting while the opener's score is still being made: never wait it out (C35)
 		CreditsScore.stop()  # and the credits' (C44)
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_EXIT_TREE:
+		if what == NOTIFICATION_EXIT_TREE and GameSettings.current().changed.is_connected(_on_setting_changed):
+			GameSettings.current().changed.disconnect(_on_setting_changed)
 		Progress.current().flush()
 
 

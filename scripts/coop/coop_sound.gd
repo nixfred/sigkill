@@ -17,14 +17,15 @@ static func of(id: String) -> AudioStreamWAV:
 	if _sounds.has(id):
 		return _sounds[id]
 	var seconds: float = LENGTHS.get(id, 0.1)
-	var count := int(seconds * RATE)
-	var data := PackedByteArray()
-	data.resize(count * 2)
+	var count := maxi(int(seconds * RATE), 1)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash("coop:" + id)
 	var ph := 0.0
 	var ph2 := 0.0
 	var ph3 := 0.0
+	var mean := 0.0
 	for i in count:
 		var s := float(i) / RATE
 		var u := s / seconds
@@ -35,7 +36,10 @@ static func of(id: String) -> AudioStreamWAV:
 				var f := lerpf(300.0, 900.0, u if up else 1.0 - u)
 				ph += TAU * f / RATE
 				var swish := rng.randf_range(-1.0, 1.0) * 0.22 * sin(PI * minf(u * 1.25, 1.0))
-				var click := sin(TAU * 2400.0 * s) * exp(-maxf(s - seconds * 0.8, 0.0) * 90.0) * (0.35 if u > 0.8 else 0.0)
+				var click := 0.0
+				var click_t := s - seconds * 0.8
+				if click_t >= 0.0:
+					click = sin(TAU * 2400.0 * click_t) * minf(click_t / 0.002, 1.0) * exp(-click_t * 90.0) * 0.35
 				v = swish + sin(ph) * 0.12 * sin(PI * u) + click
 			"flip":
 				ph += TAU * lerpf(250.0, 1100.0, u) / RATE
@@ -45,12 +49,19 @@ static func of(id: String) -> AudioStreamWAV:
 				ph += TAU * lerpf(70.0, 110.0, u) / RATE
 				ph2 += TAU * lerpf(105.0, 165.0, u) / RATE
 				ph3 += TAU * lerpf(140.0, 220.0, u) / RATE
-				var tick := rng.randf_range(-1.0, 1.0) * exp(-fmod(s, 0.11) * 80.0) * 0.25
-				v = (sin(ph) + sin(ph2) * 0.7 + sin(ph3) * 0.5) * 0.2 * minf(u * 4.0, 1.0) * (1.0 - u * 0.4) + tick
+				var tick_t := fmod(s, 0.11)
+				var tick := rng.randf_range(-1.0, 1.0) * minf(tick_t / 0.002, 1.0) * exp(-tick_t * 80.0) * 0.25
+				var body_env := minf(u * 4.0, 1.0) * (1.0 - u * 0.4) * (1.0 - smoothstep(seconds - 0.04, seconds, s))
+				v = (sin(ph) + sin(ph2) * 0.7 + sin(ph3) * 0.5) * 0.2 * body_env + tick * (1.0 - smoothstep(seconds - 0.02, seconds, s))
 			"clear":
-				var f := 880.0 if s < 0.16 else 1320.0
+				var first := s < 0.16
+				var note_t := s if first else s - 0.16
+				var f := 880.0 if first else 1320.0
 				ph += TAU * f / RATE
-				v = sin(ph) * 0.3 * exp(-fmod(s, 0.16 if s < 0.16 else 0.44) * 6.0)
+				var env := minf(note_t / 0.004, 1.0) * exp(-note_t * 6.0)
+				if first:
+					env *= 1.0 - smoothstep(0.15, 0.16, s)
+				v = sin(ph) * 0.3 * env
 			"down":
 				var f := lerpf(700.0, 90.0, pow(u, 0.5))
 				ph += TAU * f / RATE
@@ -60,9 +71,13 @@ static func of(id: String) -> AudioStreamWAV:
 				v = sin(TAU * 1600.0 * s) * exp(-s * 70.0) * 0.25
 			"revived":
 				var k := mini(floori(s / 0.11), 4)
+				var note_t := s - float(k) * 0.11
 				var f: float = 392.0 * float([1.0, 1.26, 1.5, 2.0, 2.52][k])
 				ph += TAU * f / RATE
-				v = sin(ph) * 0.3 * exp(-fmod(s, 0.11) * 5.0) * (1.0 - u * 0.5)
+				var env := minf(note_t / 0.004, 1.0) * exp(-note_t * (5.0 if k < 4 else 6.5))
+				if k < 4:
+					env *= 1.0 - smoothstep(0.102, 0.11, note_t)
+				v = sin(ph) * 0.3 * env * (1.0 - u * 0.35)
 			"out":
 				var f := lerpf(500.0, 40.0, u)
 				ph += TAU * f / RATE
@@ -76,13 +91,28 @@ static func of(id: String) -> AudioStreamWAV:
 				v = (sin(ph) + sin(ph2)) * 0.2 * (1.0 - u)
 			"results":
 				var k := mini(floori(s / 0.16), 4)
+				var note_t := s - float(k) * 0.16
 				var f: float = 440.0 * float([1.0, 1.19, 1.5, 1.78, 2.0][k])
 				ph += TAU * f / RATE
-				v = sin(ph) * 0.28 * exp(-fmod(s, 0.16) * 4.0) * (1.0 - u * 0.6)
+				var env := minf(note_t / 0.004, 1.0) * exp(-note_t * (4.0 if k < 4 else 5.5))
+				if k < 4:
+					env *= 1.0 - smoothstep(0.15, 0.16, note_t)
+				v = sin(ph) * 0.28 * env * (1.0 - u * 0.4)
 			_:
 				ph += TAU * 1320.0 / RATE
 				v = sin(ph) * exp(-s * 60.0) * 0.35
-		data.encode_s16(i * 2, int(clampf(v * 0.85, -1.0, 1.0) * 32767.0))
+		samples[i] = v
+		mean += v
+	mean /= float(count)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var atk := 0.002 if seconds <= 0.12 else 0.004
+	var rel := 0.008 if seconds <= 0.12 else 0.015
+	for i in count:
+		var s := float(i) / RATE
+		var edge := minf(s / atk, 1.0) * (1.0 - smoothstep(seconds - rel, seconds, s))
+		var v := (samples[i] - mean) * edge * 0.85
+		data.encode_s16(i * 2, int(clampf(v, -0.92, 0.92) * 32767.0))
 	var stream := AudioStreamWAV.new()
 	stream.format = AudioStreamWAV.FORMAT_16_BITS
 	stream.mix_rate = RATE

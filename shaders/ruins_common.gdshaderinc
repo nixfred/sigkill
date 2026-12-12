@@ -44,7 +44,8 @@ vec3 ruins_weights(vec3 world) {
 	if (ruins_mix.w > 0.0) {
 		float t = arena_clock * 0.015;
 		vec3 n = vec3(ruins_noise(world.xz / 34.0 + vec2(t, 0.0)), ruins_noise(world.xz / 29.0 + vec2(5.2, -t)), ruins_noise(world.xz / 31.0 + vec2(-t, 9.7)));
-		n = pow(n, vec3(3.0));
+		n = max(n, vec3(0.0));
+		n = n * n * n;
 		w += ruins_mix.w * n / max(n.x + n.y + n.z, 0.0001);
 	}
 	return w / max(w.x + w.y + w.z, 0.0001);
@@ -120,8 +121,14 @@ float ruins_crack(vec2 p) {
 	return d2 - d1;
 }
 
+// Anti-aliased coverage of a line `width` wide at distance `d` from it, with a caller-supplied derivative `fw`
+// (hoisted out of dynamic branches to avoid 2x2 quad-border seam artifacts).
+float ruins_line_fw(float d, float width, float fw) {
+	float safe_fw = max(fw, 0.00001);
+	return (1.0 - smoothstep(width * 0.5 - safe_fw, width * 0.5 + safe_fw, d)) * min(1.0, width / safe_fw);
+}
+
 // Anti-aliased coverage of a line `width` wide at distance `d` from it, fading once a pixel is wider than the line.
 float ruins_line(float d, float width) {
-	float fw = max(fwidth(d), 0.00001);
-	return (1.0 - smoothstep(width * 0.5 - fw, width * 0.5 + fw, d)) * min(1.0, width / fw);
+	return ruins_line_fw(d, width, fwidth(d));
 }

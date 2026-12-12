@@ -35,8 +35,16 @@ const HIT_HEIGHT := 1.8
 const BODY_RADIUS := 0.4
 const BODY_HEIGHT := 1.5
 const VISOR_SIZE := Vector3(0.5, 0.12, 0.3)
+const VISOR_SLIT_SIZE := Vector3(0.52, 0.065, 0.12)
+const VISOR_COWL_SIZE := Vector3(0.54, 0.16, 0.24)
 const VISOR_HEIGHT := 0.55
 const VISOR_FORWARD := -0.28
+const VISOR_ENERGY := 3.2
+const WEAPON_OFFSET := Vector3(0.36, -0.22, -0.34)
+const WEAPON_ENERGY := 2.8
+const WEAPON_ROOT_ENERGY := 4.0
+const HIT_FLASH_S := 0.14
+const HIT_FLASH_ENERGY := 6.0
 const TAG_HEIGHT := 1.25
 const FEET := 0.9
 ## The tag's mark for a player who is root (C22).
@@ -66,16 +74,18 @@ var player_name := "player":
 		_retag()
 var health := 100.0:
 	set(value):
+		var prev := health
 		health = value
 		_retag()
+		if visible and not dead and _body != null and value < prev and value > 0.0:
+			flash_hit()
 var dead := false
 ## Root (C22), from the host's word: the visor glows root's red and the tag says "root#".
 var root := false
 var protected := false:
 	set(value):
 		protected = value
-		if _body != null:
-			(_body.material_override as ShaderMaterial).set_shader_parameter("edge_color", Palette.MINT if value else Palette.TEAL)
+		_sync_body_edge()
 ## Seconds the avatar is drawn behind the newest sample.
 var interp_delay_s := 0.1
 ## Longest it moves on its last velocity with no new sample.
@@ -91,11 +101,18 @@ var _last_seq := -1
 var _body: MeshInstance3D
 var _head: Node3D
 var _visor: MeshInstance3D
+var _crest_mat: StandardMaterial3D
+var _weapon: Node3D
+var _weapon_mat: StandardMaterial3D
+var _weapon_color: Color = Palette.TEAL
+var _hit_flash := 0.0
+var _freeze_skin := ""
+var _chain_skin := ""
 var _tag: Label3D
 var _hit: StaticBody3D
 var _hit_shape: CollisionShape3D
 ## Its freeze meter, the host's word (C29), its frost on screen and its beam once it has run one.
-var frost: Frost
+var frost: Frost = Frost.new(Frost.Kind.PLAYER)
 var _frost_look: FrostLook
 var _beam: Node3D
 var _pipe: PipeArc
@@ -114,18 +131,111 @@ func _ready() -> void:
 	# The avatar's origin is the other player's: the centre of a 1.8 m capsule. Feet at -0.9.
 	_body.position.y = BODY_HEIGHT * 0.5 - FEET
 	add_child(_body)
+	var metal_dark := StandardMaterial3D.new()
+	metal_dark.albedo_color = Palette.GUNMETAL
+	metal_dark.metallic = Palette.VIEWMODEL_METALLIC
+	metal_dark.roughness = Palette.VIEWMODEL_ROUGHNESS
+	var metal_plate := StandardMaterial3D.new()
+	metal_plate.albedo_color = Palette.GUNMETAL_LIGHT
+	metal_plate.metallic = Palette.VIEWMODEL_METALLIC
+	metal_plate.roughness = Palette.VIEWMODEL_PLATE_ROUGHNESS
+	_crest_mat = Palette.glow(Palette.TEAL, 2.4)
+	# Subtle shoulder yoke and glowing chest core stripe so silhouettes pop in fast firefights.
+	var collar := MeshInstance3D.new()
+	collar.name = "Collar"
+	var collar_box := BoxMesh.new()
+	collar_box.size = Vector3(BODY_RADIUS * 1.9, 0.10, BODY_RADIUS * 1.05)
+	collar.mesh = collar_box
+	collar.material_override = metal_plate
+	collar.position = Vector3(0.0, BODY_HEIGHT * 0.42, 0.0)
+	collar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_body.add_child(collar)
+	var stripe := MeshInstance3D.new()
+	stripe.name = "CoreStripe"
+	var stripe_box := BoxMesh.new()
+	stripe_box.size = Vector3(0.09, 0.52, 0.04)
+	stripe.mesh = stripe_box
+	stripe.material_override = _crest_mat
+	stripe.position = Vector3(0.0, 0.14, -BODY_RADIUS * 0.87)
+	stripe.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_body.add_child(stripe)
 	_head = Node3D.new()
 	_head.name = "Head"
 	_head.position.y = VISOR_HEIGHT
 	add_child(_head)
+	# Armored dark visor cowl framing a razor-sharp neon visor slit and helmet crest.
+	var cowl := MeshInstance3D.new()
+	cowl.name = "VisorCowl"
+	var cowl_box := BoxMesh.new()
+	cowl_box.size = VISOR_COWL_SIZE
+	cowl.mesh = cowl_box
+	cowl.material_override = metal_dark
+	cowl.position = Vector3(0.0, 0.0, VISOR_FORWARD + 0.03)
+	cowl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_head.add_child(cowl)
 	var box := BoxMesh.new()
-	box.size = VISOR_SIZE
+	box.size = VISOR_SLIT_SIZE
 	_visor = MeshInstance3D.new()
 	_visor.name = "Visor"
 	_visor.mesh = box
-	_visor.material_override = Palette.glow(Palette.MINT, 2.4)
-	_visor.position.z = VISOR_FORWARD
+	_visor.material_override = Palette.glow(Palette.MINT, VISOR_ENERGY)
+	_visor.position = Vector3(0.0, 0.0, VISOR_FORWARD - 0.06)
+	_visor.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_head.add_child(_visor)
+	var crest := MeshInstance3D.new()
+	crest.name = "Crest"
+	var crest_box := BoxMesh.new()
+	crest_box.size = Vector3(0.36, 0.025, 0.14)
+	crest.mesh = crest_box
+	crest.material_override = _crest_mat
+	crest.position = Vector3(0.0, 0.095, VISOR_FORWARD + 0.01)
+	crest.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_head.add_child(crest)
+	# Distinct right-side weapon-barrel indicator pitching with the opponent's aim.
+	_weapon = Node3D.new()
+	_weapon.name = "Weapon"
+	_weapon.position = WEAPON_OFFSET
+	_head.add_child(_weapon)
+	_weapon_mat = Palette.glow(_weapon_color, WEAPON_ENERGY)
+	var receiver := MeshInstance3D.new()
+	receiver.name = "Receiver"
+	var receiver_box := BoxMesh.new()
+	receiver_box.size = Vector3(0.10, 0.12, 0.42)
+	receiver.mesh = receiver_box
+	receiver.material_override = metal_plate
+	receiver.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_weapon.add_child(receiver)
+	var barrel := MeshInstance3D.new()
+	barrel.name = "Barrel"
+	var barrel_cyl := CylinderMesh.new()
+	barrel_cyl.radial_segments = 8
+	barrel_cyl.top_radius = 0.028
+	barrel_cyl.bottom_radius = 0.028
+	barrel_cyl.height = 0.38
+	barrel.mesh = barrel_cyl
+	barrel.material_override = metal_dark
+	barrel.position = Vector3(0.0, 0.015, -0.34)
+	barrel.rotation.x = PI * 0.5
+	barrel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_weapon.add_child(barrel)
+	var rail := MeshInstance3D.new()
+	rail.name = "WeaponRail"
+	var rail_box := BoxMesh.new()
+	rail_box.size = Vector3(0.036, 0.026, 0.40)
+	rail.mesh = rail_box
+	rail.material_override = _weapon_mat
+	rail.position = Vector3(0.0, 0.072, -0.02)
+	rail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_weapon.add_child(rail)
+	var muzzle := MeshInstance3D.new()
+	muzzle.name = "WeaponMuzzle"
+	var muzzle_box := BoxMesh.new()
+	muzzle_box.size = Vector3(0.068, 0.068, 0.055)
+	muzzle.mesh = muzzle_box
+	muzzle.material_override = _weapon_mat
+	muzzle.position = Vector3(0.0, 0.015, -0.52)
+	muzzle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_weapon.add_child(muzzle)
 	_tag = Label3D.new()
 	_tag.name = "Tag"
 	_tag.text = player_name
@@ -152,13 +262,28 @@ func _ready() -> void:
 	_hit_shape.disabled = true  # nothing to hit until the player's first position is known
 	_hit.add_child(_hit_shape)
 	add_child(_hit)
-	frost = Frost.new(Frost.Kind.PLAYER)
+	if frost == null:
+		frost = Frost.new(Frost.Kind.PLAYER)
 	# Its freeze beam made now, not at its first tick (its hiss is synthesised once, C29).
 	_beam = FreezeBeam.new()
 	add_child(_beam)
 	_pipe = PipeArc.new()
 	add_child(_pipe)
-	visible = false
+	if _freeze_skin != "" or _chain_skin != "":
+		paint_weapons(_freeze_skin, _chain_skin)
+	if frost.chill > 0.0 or frost.frozen():
+		_frost_look = FrostLook.of_body(self, frost, FEET)
+	# Sync any flags set before _ready() (protected, root, dead).
+	_sync_body_edge()
+	set_root(root)
+	if dead:
+		_body.visible = false
+		_head.visible = false
+		_tag.visible = false
+		_hit_shape.set_deferred("disabled", true)
+	else:
+		_hit_shape.set_deferred("disabled", samples.is_empty())
+	visible = not samples.is_empty()
 
 
 func _physics_process(delta: float) -> void:
@@ -169,8 +294,10 @@ func _physics_process(delta: float) -> void:
 ## The host's word on this player's freeze meter (C29): the bits Frost packs; its frost shown from the
 ## first word with any.
 func take_frost(bits: int) -> void:
+	if frost == null:
+		frost = Frost.new(Frost.Kind.PLAYER)
 	frost.take_bits(bits)
-	if _frost_look == null and (frost.chill > 0.0 or frost.frozen()):
+	if _frost_look == null and _body != null and (frost.chill > 0.0 or frost.frozen()):
 		_frost_look = FrostLook.of_body(self, frost, FEET)
 
 
@@ -182,13 +309,15 @@ func frost_look() -> FrostLook:
 ## Its freeze beam from `from` to `to` (world space), one beam tick's worth (C29): drawn on this screen,
 ## judging nothing.
 func beam_to(from: Vector3, to: Vector3, struck: bool) -> void:
-	_beam.aim(from, to, struck)
+	if _beam != null:
+		_beam.aim(from, to, struck)
 
 
 ## One of its chains from `from` through `points` (world space), the first `linked` of them links (C30):
 ## drawn on this screen, judging nothing.
 func pipe_to(from: Vector3, points: PackedVector3Array, linked: int) -> void:
-	_pipe.fire(from, points, linked)
+	if _pipe != null:
+		_pipe.fire(from, points, linked)
 
 
 ## Its chains' look (C30), for the checks.
@@ -198,8 +327,34 @@ func pipe_arc() -> PipeArc:
 
 ## Its freeze beam and its chains in the skins this player wears (C33: the look the host's roster carries).
 func paint_weapons(freeze_skin: String, chain_skin: String) -> void:
-	_beam.paint(freeze_skin)
-	_pipe.paint(chain_skin)
+	_freeze_skin = freeze_skin
+	_chain_skin = chain_skin
+	if _beam != null:
+		_beam.paint(freeze_skin)
+	if _pipe != null:
+		_pipe.paint(chain_skin)
+
+
+## Tints the opponent's held weapon-barrel indicator to a palette color (e.g. currently drawn weapon).
+func set_weapon_color(color: Color) -> void:
+	_weapon_color = color
+	_sync_weapon_look()
+
+
+## Tints the opponent's held weapon-barrel indicator by a Palette light-skin name.
+func set_weapon_skin(skin: String) -> void:
+	set_weapon_color(Palette.skin_body(skin))
+
+
+## Triggers a brief hostile-red hit flash across the avatar's neon edges and visor on damage.
+func flash_hit(duration_s: float = HIT_FLASH_S) -> void:
+	_hit_flash = maxf(_hit_flash, maxf(duration_s, 0.0))
+	_sync_body_edge()
+
+
+## Seconds remaining on the active hit flash, or 0 when clear.
+func hit_flash_left() -> float:
+	return _hit_flash
 
 
 ## Its freeze beam (C29), for the checks.
@@ -219,12 +374,15 @@ func push_sample(seq: int, pos: Vector3, yaw: float, pitch: float, vel: Vector3)
 	if not visible:
 		visible = true
 		_apply(pos, yaw, pitch)
-		if not dead:
+		if not dead and _hit_shape != null:
 			_hit_shape.set_deferred("disabled", false)
 
 
 func _process(delta: float) -> void:
 	_clock += delta
+	if _hit_flash > 0.0:
+		_hit_flash = maxf(_hit_flash - delta, 0.0)
+		_sync_body_edge()
 	if samples.is_empty():
 		return
 	_trim()
@@ -251,18 +409,20 @@ func _process(delta: float) -> void:
 func _apply(pos: Vector3, yaw: float, pitch: float) -> void:
 	position = pos
 	rotation = Vector3(0.0, yaw, 0.0)
-	_head.rotation = Vector3(pitch, 0.0, 0.0)
+	if _head != null:
+		_head.rotation = Vector3(pitch, 0.0, 0.0)
 
 
 func view_pitch() -> float:
-	return _head.rotation.x
+	return _head.rotation.x if _head != null else 0.0
 
 
 ## The newest received position, or where the avatar stands.
 ## True when `point` is in this avatar's head zone (C17): the top of its hit capsule,
 ## WeaponDef's HEAD_ZONE_M deep.
 func is_head_hit(point: Vector3) -> bool:
-	return point.y >= _hit.global_position.y + HIT_HEIGHT * 0.5 - WeaponDefScript.HEAD_ZONE_M
+	var hit_y := _hit.global_position.y if _hit != null else global_position.y
+	return point.y >= hit_y + HIT_HEIGHT * 0.5 - WeaponDefScript.HEAD_ZONE_M
 
 
 func latest_position() -> Vector3:
@@ -279,7 +439,7 @@ func latest_view() -> Vector3:
 
 
 func hit_rid() -> RID:
-	return _hit.get_rid()
+	return _hit.get_rid() if _hit != null else RID()
 
 
 ## Down: the derezz plays where the body stood, pushed along the killing shot, and the
@@ -289,18 +449,25 @@ func die(shot_dir: Vector3) -> void:
 	if dead:
 		return
 	dead = true
-	frost.clear()
-	_body.visible = false
-	_head.visible = false
-	_tag.visible = false
-	_hit_shape.set_deferred("disabled", true)
-	var d = load(DEREZZ_PATH)
-	if not (d is DerezzTuning) or not d.problems().is_empty():
-		d = DerezzTuning.new()
-	var fx := DerezzFx.new()
-	get_parent().add_child(fx)
-	var along := Vector3(shot_dir.x, 0.0, shot_dir.z)
-	fx.start(global_position + Vector3(0.0, -FEET, 0.0), BODY_RADIUS, BODY_HEIGHT, along.normalized() if not along.is_zero_approx() else Vector3.FORWARD, d)
+	_hit_flash = 0.0
+	if frost != null:
+		frost.clear()
+	if _body != null:
+		_body.visible = false
+	if _head != null:
+		_head.visible = false
+	if _tag != null:
+		_tag.visible = false
+	if _hit_shape != null:
+		_hit_shape.set_deferred("disabled", true)
+	if get_parent() != null:
+		var d = load(DEREZZ_PATH)
+		if not (d is DerezzTuning) or not d.problems().is_empty():
+			d = DerezzTuning.new()
+		var fx := DerezzFx.new()
+		get_parent().add_child(fx)
+		var along := Vector3(shot_dir.x, 0.0, shot_dir.z)
+		fx.start(global_position + Vector3(0.0, -FEET, 0.0), BODY_RADIUS, BODY_HEIGHT, along.normalized() if not along.is_zero_approx() else Vector3.FORWARD, d)
 
 
 ## Down as far as this side knows, with no shot to show: hidden, no effect.
@@ -308,22 +475,35 @@ func hide_dead() -> void:
 	if dead:
 		return
 	dead = true
-	frost.clear()
-	_body.visible = false
-	_head.visible = false
-	_tag.visible = false
-	_hit_shape.set_deferred("disabled", true)
+	_hit_flash = 0.0
+	if frost != null:
+		frost.clear()
+	if _body != null:
+		_body.visible = false
+	if _head != null:
+		_head.visible = false
+	if _tag != null:
+		_tag.visible = false
+	if _hit_shape != null:
+		_hit_shape.set_deferred("disabled", true)
 
 
 ## Back at `pos`: shown, hittable, with no stale positions to glide from.
 func revive(pos: Vector3) -> void:
 	dead = false
+	_last_seq = -1
+	_hit_flash = 0.0
 	samples.clear()
 	_apply(pos, rotation.y, 0.0)
-	_body.visible = true
-	_head.visible = true
-	_tag.visible = true
-	_hit_shape.set_deferred("disabled", false)
+	if _body != null:
+		_body.visible = true
+	if _head != null:
+		_head.visible = true
+	if _tag != null:
+		_tag.visible = true
+	if _hit_shape != null:
+		_hit_shape.set_deferred("disabled", false)
+	_sync_body_edge()
 	visible = true
 
 
@@ -335,12 +515,53 @@ func _retag() -> void:
 ## Root's look on this avatar (C22): a red visor and "root#" on its tag while on.
 func set_root(on: bool) -> void:
 	root = on
+	_sync_visor_look()
+	_retag()
+
+
+func _sync_body_edge() -> void:
+	if _body == null:
+		return
+	var mat := _body.material_override as ShaderMaterial
+	if mat == null:
+		return
+	var base_color := Palette.MINT if protected else Palette.TEAL
+	if _hit_flash > 0.0:
+		var k := clampf(_hit_flash / HIT_FLASH_S, 0.0, 1.0)
+		mat.set_shader_parameter("edge_color", base_color.lerp(Palette.HOSTILE_RED, k))
+		mat.set_shader_parameter("edge_energy", lerpf(Palette.ACCENT_EDGE_ENERGY, HIT_FLASH_ENERGY, k))
+	else:
+		mat.set_shader_parameter("edge_color", base_color)
+		mat.set_shader_parameter("edge_energy", Palette.ACCENT_EDGE_ENERGY)
+	_sync_visor_look()
+
+
+func _sync_visor_look() -> void:
+	var k := clampf(_hit_flash / HIT_FLASH_S, 0.0, 1.0) if _hit_flash > 0.0 else 0.0
+	var visor_base := Palette.HOSTILE_RED if root else Palette.MINT
+	var visor_col := visor_base.lerp(Palette.FLASH if root else Palette.HOSTILE_RED, k) if k > 0.0 else visor_base
 	if _visor != null:
 		var glow := _visor.material_override as StandardMaterial3D
 		if glow != null:
-			glow.emission = Palette.HOSTILE_RED if on else Palette.MINT
-			glow.albedo_color = (Palette.HOSTILE_RED if on else Palette.MINT).darkened(0.65)
-	_retag()
+			glow.emission = visor_col
+			glow.albedo_color = visor_col.darkened(0.65)
+			glow.emission_energy_multiplier = lerpf(VISOR_ENERGY, HIT_FLASH_ENERGY, k)
+	if _crest_mat != null:
+		var crest_col := Palette.HOSTILE_RED if root else (Palette.MINT if protected else Palette.TEAL)
+		if k > 0.0:
+			crest_col = crest_col.lerp(Palette.HOSTILE_RED, k)
+		_crest_mat.emission = crest_col
+		_crest_mat.albedo_color = crest_col.darkened(0.65)
+	_sync_weapon_look()
+
+
+func _sync_weapon_look() -> void:
+	if _weapon_mat == null:
+		return
+	var col := Palette.HOSTILE_RED if root else _weapon_color
+	_weapon_mat.emission = col
+	_weapon_mat.albedo_color = col.darkened(0.65)
+	_weapon_mat.emission_energy_multiplier = WEAPON_ROOT_ENERGY if root else WEAPON_ENERGY
 
 
 ## Drops samples older than the one just before the drawn moment, and bounds the buffer.

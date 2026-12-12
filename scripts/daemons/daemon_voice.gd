@@ -16,6 +16,9 @@ const VOLUMES := {"tell": 0.5, "strike": 0.62, "hit": 0.45, "death": 0.72}
 const REACH_M := 70.0
 const UNIT_M := 7.0
 const HIT_GAP_S := 0.07
+const MAX_SAID := 64
+const ELITE_PITCH_SCALE := 0.78
+const ELITE_DB_BOOST := 2.0
 
 ## Its type: a DaemonArt.ai_kind ("rogue", "zombie", "swarm", "barrier", "node", "hunter").
 var kind := "rogue"
@@ -28,6 +31,7 @@ var _hurt: AudioStreamPlayer3D
 var _last_state := -1
 var _last_hit := -1.0
 var _clock := 0.0
+var _rng := RandomNumberGenerator.new()
 ## What it said, in order, for the checks: [[seconds, what], ...].
 var said: Array = []
 
@@ -36,13 +40,21 @@ static var _made := {}
 
 func _init() -> void:
 	name = "Voice"
+	_rng.randomize()
 
 
 func _ready() -> void:
-	_call = _player("Call")
-	_hurt = _player("Hurt")
+	_call = _player("Call", 2)
+	_hurt = _player("Hurt", 4)
 	for what in SfxSynth.DAEMON_WHATS:
 		sound(kind, what)
+
+
+func _exit_tree() -> void:
+	if is_instance_valid(_call):
+		_call.stop()
+	if is_instance_valid(_hurt):
+		_hurt.stop()
 
 
 ## Every type's sounds made now (the arena does this as it loads, so no round's start waits on them).
@@ -52,11 +64,13 @@ static func prewarm() -> void:
 			sound(of_kind, what)
 
 
-## Kind `kind`'s `what`, made once a run.
+## Kind `kind`'s `what`, canonicalised and made once a run.
 static func sound(of_kind: String, what: String) -> AudioStreamWAV:
-	var key := of_kind + ":" + what
+	var canon: String = SfxSynth.daemon_voice_key(of_kind)
+	var clean_what: String = what if SfxSynth.DAEMON_WHATS.has(what) else "hit"
+	var key := canon + ":" + clean_what
 	if not _made.has(key):
-		_made[key] = SfxSynth.daemon_voice(of_kind, what)
+		_made[key] = SfxSynth.daemon_voice(canon, clean_what)
 	return _made[key]
 
 
@@ -70,37 +84,72 @@ func hit() -> void:
 
 ## It died: its death, over whatever it was saying.
 func death() -> void:
-	_call.stop()
+	if is_instance_valid(_call):
+		_call.stop()
 	_say(_hurt, "death")
+
+
+## Called when a tell is interrupted (ping stagger, chmod 000 freeze, SIGHUP hangup): cuts the tell cleanly
+## and plays a crisp short-circuit interrupt cue.
+func interrupt() -> void:
+	if is_instance_valid(_call):
+		_call.stop()
+	if not is_inside_tree() or not is_instance_valid(_hurt):
+		return
+	var chirp := SfxSynth.hit_refused()
+	if _hurt.stream != chirp:
+		_hurt.stream = chirp
+	_hurt.pitch_scale = _rng.randf_range(1.12, 1.24)
+	_hurt.volume_db = SfxSynth.volume_db(0.5)
+	_hurt.play()
 
 
 func _physics_process(delta: float) -> void:
 	_clock += delta
-	if brain == null:
+	if brain == null or not is_instance_valid(brain):
 		return
 	var state: int = brain.state
 	if state == _last_state:
 		return
+	var prev := _last_state
 	_last_state = state
+	if prev == DaemonBrain.State.TELL and state != DaemonBrain.State.STRIKE:
+		if is_instance_valid(_call):
+			_call.stop()
 	if state == DaemonBrain.State.TELL:
 		_say(_call, "tell")
 	elif state == DaemonBrain.State.STRIKE:
 		_say(_call, "strike")
+	elif state == DaemonBrain.State.DOWN:
+		if is_instance_valid(_call):
+			_call.stop()
 
 
 func _say(player: AudioStreamPlayer3D, what: String) -> void:
-	if not is_inside_tree():
+	if not is_inside_tree() or not is_instance_valid(player):
 		return
-	player.stream = sound(kind, what)
-	player.volume_db = SfxSynth.volume_db(VOLUMES[what])
+	var stream := sound(kind, what)
+	if player.stream != stream:
+		player.stream = stream
+	var is_elite: bool = brain != null and is_instance_valid(brain) and brain.get("elite") == true
+	var pitch := _rng.randf_range(0.92, 1.08)
+	var db := SfxSynth.volume_db(float(VOLUMES.get(what, 0.5)))
+	if is_elite:
+		pitch *= ELITE_PITCH_SCALE
+		db += ELITE_DB_BOOST
+	player.pitch_scale = pitch
+	player.volume_db = db
 	player.play()
+	if said.size() >= MAX_SAID:
+		said.pop_front()
 	said.append([_clock, what])
 
 
-func _player(node_name: String) -> AudioStreamPlayer3D:
+func _player(node_name: String, polyphony: int = 1) -> AudioStreamPlayer3D:
 	var player := AudioStreamPlayer3D.new()
 	player.name = node_name
-	player.bus = SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+	player.bus = SettingsApply.bus_or_master(SettingsApply.EFFECTS)
+	player.max_polyphony = polyphony
 	player.max_distance = REACH_M
 	player.unit_size = UNIT_M
 	player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE

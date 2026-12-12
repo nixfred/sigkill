@@ -34,7 +34,7 @@ void fragment() {
 	vec2 c = uv * 2.0 - 1.0;
 	float edge = clamp(1.0 - dot(c * vec2(1.0, 0.8), c * vec2(1.0, 0.8)), 0.0, 1.0);
 	if (paint.b > 0.5) {
-		edge *= smoothstep(1.0, 0.2, uv.y) * smoothstep(0.0, 0.3, uv.y);
+		edge *= (1.0 - smoothstep(0.2, 1.0, uv.y)) * smoothstep(0.0, 0.3, uv.y);
 	}
 	float depth = texture(depth_texture, SCREEN_UV).r;
 	vec4 view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);

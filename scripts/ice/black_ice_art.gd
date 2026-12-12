@@ -31,11 +31,11 @@ var seals_all := 2
 
 const SEAL_SEGMENTS := 8
 const RING_SEGMENTS := 18
-const SEAL_GLOW := 1.6
-const SEAL_DEAD := 0.06
-const HEART_GLOW := 0.9
-const VEIN_GLOW := 0.5
-const RING_GLOW := 0.4
+const SEAL_GLOW := 2.6
+const SEAL_DEAD := 0.1
+const HEART_GLOW := 1.9
+const VEIN_GLOW := 1.35
+const RING_GLOW := 1.65
 ## Its core's middle over the floor, the core's plates' reach and size, the spikes' roots.
 const CORE_H := 2.45
 const CORE_R := 0.95
@@ -171,8 +171,8 @@ func _pose(t: float, _delta: float) -> void:
 		var a0 := TAU * k / _ring.size() + t * 0.05
 		var a1 := a0 + TAU / _ring.size() * 0.8
 		var r := touch_m * lerpf(0.4, 1.0, ring_on)
-		bone(_ring[k], Vector3(sin(a0) * r, floor_y + 0.02, -cos(a0) * r), Vector3(sin(a1) * r, floor_y + 0.02, -cos(a1) * r), 0.05, 0.012, Vector3.UP)
-		brighten(_ring[k], RING_GLOW * ring_on * (0.8 + 0.2 * sin(t * 1.3 + k)))
+		bone(_ring[k], Vector3(sin(a0) * r, floor_y + 0.02, -cos(a0) * r), Vector3(sin(a1) * r, floor_y + 0.02, -cos(a1) * r), 0.08, 0.018, Vector3.UP)
+		brighten(_ring[k], RING_GLOW * ring_on * (0.82 + 0.18 * sin(t * 1.9 + k * 0.7)))
 	# The core: its plates closing in from far out round the heart as it forms.
 	var close := smoothstep(0.0, 0.6, up)
 	for i in _plates.size():
@@ -206,15 +206,15 @@ func _pose(t: float, _delta: float) -> void:
 		var hip := middle + Vector3(sin(a), -0.55, -cos(a)).normalized() * ROOT_R
 		bone(_legs[i], hip, hip.lerp(foot, stand), 0.24, 0.24)
 		present(_legs[i], stand)
-	# The heart and its veins: dim cold light seen between the plates.
+	# The heart and its veins: pulsing cold lattice seen between the plates even in total blackout.
 	var lit := clampf((forming - 0.7) / 0.3, 0.0, 1.0) * (1.0 - smoothstep(0.0, 0.6, withdraw))
 	if lit > 0.01:
-		orient(_heart, middle, frame * Vector3.UP, 0.75, 0.75)
-		brighten(_heart, HEART_GLOW * lit * (0.85 + 0.15 * sin(t * 0.9)) * (1.0 + 2.0 * reel))
+		orient(_heart, middle, frame * Vector3.UP, 0.78, 0.78)
+		brighten(_heart, HEART_GLOW * lit * (0.82 + 0.18 * sin(t * 2.1)) * (1.0 + 1.4 * reel))
 		for i in _veins.size():
 			var way: Vector3 = frame * _vein_way[i]
-			bone(_veins[i], middle + way * 0.25, middle + way * (CORE_R + 0.25), 0.03, 0.03)
-			brighten(_veins[i], VEIN_GLOW * lit)
+			bone(_veins[i], middle + way * 0.25, middle + way * (CORE_R + 0.32), 0.045, 0.045)
+			brighten(_veins[i], VEIN_GLOW * lit * (0.78 + 0.22 * sin(t * 1.8 + i * 1.1)))
 	else:
 		conceal(_heart)
 		for v in _veins:
@@ -235,7 +235,7 @@ func _pose(t: float, _delta: float) -> void:
 			var a1 := TAU * (k + 0.94) / ring.size()
 			var p0 := middle + tilt * Vector3(sin(a0) * r, 0.0, -cos(a0) * r)
 			var p1 := middle + tilt * Vector3(sin(a1) * r, 0.0, -cos(a1) * r)
-			bone(ring[k], p0, p1, 0.075, 0.05, tilt * Vector3.UP)
+			bone(ring[k], p0, p1, 0.095, 0.065, tilt * Vector3.UP)
 			brighten(ring[k], glow)
 
 

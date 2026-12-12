@@ -173,13 +173,20 @@ func _ready() -> void:
 	_marks = ExploitMarks.new()
 	_marks.director = self
 	add_child(_marks)
+	var fx_bus := SettingsApply.bus_or_master(SettingsApply.EFFECTS)
 	for word in ["brute", "exploit", "cloak", "decoy", "empty", "cycle", "pickup", "uncloak"]:
 		var p := AudioStreamPlayer.new()
 		p.stream = Sfx.breaker(word)
-		p.bus = SettingsApply.EFFECTS
+		p.bus = fx_bus
 		add_child(p)
 		_sfx[word] = p
 	_mode_now()
+
+
+func _exit_tree() -> void:
+	for p in _sfx.values():
+		if p != null:
+			p.stop()
 
 
 # --- Its mode. ---
@@ -660,7 +667,8 @@ func _step_pickups(delta: float) -> void:
 				break
 
 
-## A pickup of a seeded kind at a seeded free spot.
+## A pickup of a seeded kind at a seeded free spot, avoiding spots locked behind an unbroken White
+## ICE gate when open spots exist and weighting kinds toward active threats and un-capped inventory.
 func _lay_pickup() -> void:
 	var free := []
 	for spot in spots.size():
@@ -668,10 +676,68 @@ func _lay_pickup() -> void:
 			free.append(spot)
 	if free.is_empty():
 		return
-	var spot: int = free[_rng.randi() % free.size()]
-	var kind := _rng.randi() % Kinds.NAMES.size()
+	var gate_sealed := false
+	if not staged and ice != null and is_instance_valid(ice) and ice.has_method("wall"):
+		var gate: Node = ice.wall("gate")
+		gate_sealed = gate != null and is_instance_valid(gate) and not gate.get("broken")
+	var open_spots := []
+	if gate_sealed:
+		for spot in free:
+			if (spots[spot] as Vector3).z >= -8.0:
+				open_spots.append(spot)
+	var pool: Array = open_spots if not open_spots.is_empty() else free
+	var spot: int = pool[_rng.randi() % pool.size()]
+	var kind := _pick_pickup_kind()
 	_make_pickup(spot, kind)
 	pickups_made += 1
+
+
+## Deterministic threat-and-inventory weighted pickup roll using `_rng`.
+func _pick_pickup_kind() -> int:
+	var count := Kinds.NAMES.size()
+	var weights := PackedInt32Array()
+	weights.resize(count)
+	for k in count:
+		var need := false
+		if loadouts.is_empty():
+			need = true
+		else:
+			for id in loadouts:
+				var b: Breakers = loadouts[id]
+				if b != null and b.count(k) < tuning.carry_cap:
+					need = true
+					break
+		weights[k] = 4 if need else 1
+	if ice != null and is_instance_valid(ice):
+		if ice.has_method("black_out") and ice.black_out():
+			weights[Kinds.Kind.BRUTE] += 5
+			weights[Kinds.Kind.EXPLOIT] += 5
+			weights[Kinds.Kind.DECOY] += 4
+		else:
+			var walls_up := false
+			var wall_list = ice.get("walls")
+			if wall_list is Array:
+				for w in wall_list:
+					if w != null and is_instance_valid(w) and not w.get("broken"):
+						walls_up = true
+						break
+			if walls_up:
+				weights[Kinds.Kind.BRUTE] += 2
+			var h = ice.get("hunter")
+			if h != null and is_instance_valid(h) and not h.get("broken"):
+				weights[Kinds.Kind.EXPLOIT] += 2
+				weights[Kinds.Kind.CLOAK] += 2
+				weights[Kinds.Kind.DECOY] += 2
+	var total := 0
+	for k in count:
+		total += weights[k]
+	var roll := _rng.randi() % maxi(total, 1)
+	var acc := 0
+	for k in count:
+		acc += weights[k]
+		if roll < acc:
+			return k
+	return 0
 
 
 ## A pickup of `kind` at `spot`, built from `seed` (below 0: fixed by its spot and kind in demo, test and

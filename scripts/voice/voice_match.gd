@@ -11,12 +11,12 @@ extends RefCounted
 ## Each command: its name (the only words the game ever shows or logs about a line), its phrases (as the matcher reads
 ## them: lower case, filler taken off) and the key or menu path that does the same thing without a voice.
 const COMMANDS := {
-	&"cover": {"name": "cover me", "phrases": ["cover me", "cover", "back me up", "give me cover"], "key": "P"},
+	&"cover": {"name": "cover me", "phrases": ["cover me", "cover", "back me up", "give me cover", "need cover"], "key": "P"},
 	&"breaker": {"name": "drop a breaker", "phrases": ["drop breaker", "breaker", "run breaker", "drop icebreaker", "icebreaker", "ice breaker", "drop ice breaker"], "key": "U"},
-	&"reload": {"name": "reload", "phrases": ["reload", "reload weapon", "reload gun"], "key": "E"},
-	&"visor": {"name": "visor", "phrases": ["visor", "visor on", "visor off", "toggle visor", "audit visor", "audit trail"], "key": "I"},
-	&"pause": {"name": "pause", "phrases": ["pause", "pause game", "sigstop", "sig stop", "stop time", "slow time", "slow motion"], "key": "F"},
-	&"resume": {"name": "resume", "phrases": ["resume", "continue", "sigcont", "sig cont", "unpause", "resume game"], "key": "F again"},
+	&"reload": {"name": "reload", "phrases": ["reload", "reload weapon", "reload gun", "reload my gun", "reload my weapon"], "key": "E"},
+	&"visor": {"name": "visor", "phrases": ["visor", "visor on", "visor off", "toggle visor", "audit visor", "audit trail", "turn on visor", "turn off visor", "open visor", "close visor"], "key": "I"},
+	&"pause": {"name": "pause", "phrases": ["pause", "pause game", "sigstop", "sig stop", "stop time", "slow time", "slow motion", "bullet time", "freeze time"], "key": "F"},
+	&"resume": {"name": "resume", "phrases": ["resume", "continue", "sigcont", "sig cont", "unpause", "resume game", "unpause game"], "key": "F again"},
 }
 ## The order the HUD and the docs list them in.
 const ORDER := [&"cover", &"breaker", &"reload", &"visor", &"pause", &"resume"]
@@ -33,7 +33,8 @@ const ALIASES := {"visa": "visor", "vizor": "visor", "viser": "visor", "vyzor": 
 ## me or pause), found by running the matcher over a word list: never a command, whatever the distance says.
 const NOT_COMMANDS := ["over", "hover", "lover", "mover", "rover", "dover", "clover", "coder", "comer", "corer", "cove",
 	"coves", "coven", "covet", "covert", "cower", "beaker", "vigor", "cause", "parse", "passe", "showtime", "presume",
-	"continua", "continuo"]
+	"continua", "continuo", "onpause", "paused", "pauses", "unpaused", "resumed", "resumes", "covers", "continued",
+	"continues", "overme", "hoverme", "loverme", "packmeup", "lowmotion", "freaker", "creaker"]
 ## A line longer than this many words, or characters, is talk, never a command.
 const WORDS_LAST := 8
 const CHARS_LAST := 160
@@ -72,12 +73,34 @@ static func command_of(text: String) -> StringName:
 	return &"" if tie else best
 
 
-## True for a line of words that opens "Larry, tell" (after "hey" or the like): never a command.
+## Desired visor state for a visor phrase: +1 for on/open, -1 for off/close, 0 for toggle. Pure: nothing kept.
+static func visor_want(text: String) -> int:
+	if text.length() > CHARS_LAST:
+		return 0
+	var words := words_of(text)
+	if words.is_empty() or blocked(words):
+		return 0
+	words = _core(words)
+	var has_on := words.has("on") or words.has("open")
+	var has_off := words.has("off") or words.has("close")
+	if has_on and not has_off:
+		return 1
+	if has_off and not has_on:
+		return -1
+	return 0
+
+
+## True for a line of words that opens "Larry, tell" (after any opener or filler, or filler between Larry and tell): never a command.
 static func blocked(words: PackedStringArray) -> bool:
 	var i := 0
-	while i < words.size() and OPENERS.has(words[i]):
+	while i < words.size() and (OPENERS.has(words[i]) or FILLER.has(words[i])):
 		i += 1
-	return i + 1 < words.size() and WAKE.has(words[i]) and words[i + 1] == BLOCKED[1]
+	if i >= words.size() or not WAKE.has(words[i]):
+		return false
+	i += 1
+	while i < words.size() and FILLER.has(words[i]):
+		i += 1
+	return i < words.size() and words[i] == BLOCKED[1]
 
 
 ## The words of `text`: lower case, anything but letters and digits a space, runs folded.

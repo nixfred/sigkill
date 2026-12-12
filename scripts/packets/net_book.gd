@@ -109,6 +109,17 @@ static func link_between(a: String, b: String) -> int:
 	return -1
 
 
+## The wrong-way link a stale route standing at `from_id` sends a packet down, or -1.
+static func stale_link_from(from_id: String) -> int:
+	if not STALE_TO.has(from_id):
+		return -1
+	var to_id := str(STALE_TO[from_id])
+	for i in LINKS.size():
+		if LINKS[i][0] == from_id and LINKS[i][1] == to_id and not bool(LINKS[i][5]):
+			return i
+	return -1
+
+
 ## The protocol's colour.
 static func color_of(proto: String) -> Color:
 	return PROTOCOLS.get(proto, PROTOCOLS["tcp"])["color"]
@@ -149,6 +160,6 @@ static func problems() -> PackedStringArray:
 	if at != TARGET:
 		out.append("the route never reaches " + TARGET)
 	for from in STALE_TO:
-		if link_between(from, STALE_TO[from]) < 0:
+		if stale_link_from(from) < 0:
 			out.append("a stale route with no link: " + from)
 	return out

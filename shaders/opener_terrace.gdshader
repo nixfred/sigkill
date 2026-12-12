@@ -61,7 +61,7 @@ void fragment() {
 		float along = h < 0.5 ? f.x : f.y;
 		float off = h < 0.5 ? f.y : f.x;
 		float lane = fract(h * 7.0) * 0.6 + 0.2;
-		float fw = fwidth(g.x) * 1.5;
+		float fw = max(fwidth(g.x) * 1.5, 0.0001);
 		float run = (1.0 - smoothstep(0.012, 0.012 + fw, abs(off - lane))) * step(0.15, along) * step(along, 0.85);
 		float pad = 1.0 - smoothstep(0.035, 0.035 + fw, length(vec2(along - 0.85, off - lane)));
 		float light = step(0.9, fract(along * 0.5 - clock * 0.25 + h * 3.0)) * step(0.6, fract(h * 13.0));
@@ -84,7 +84,7 @@ void fragment() {
 			ivec2 cell = ivec2(floor(g));
 			vec2 f = fract(g);
 			float diag = hash3(cell.x + 512, cell.y + 512, 11) < 0.5 ? f.x - f.y : f.x + f.y - 1.0;
-			float fwm = fwidth(g.x);
+			float fwm = max(fwidth(g.x), 0.0001);
 			float maze = 1.0 - smoothstep(0.06, 0.06 + fwm * 2.0, abs(diag) * 0.7071);
 			rgb += maze_color * maze * exp(-max(r - pit_r, 0.0) / 2.5) * (0.6 + 0.4 * pulse) * top;
 		}

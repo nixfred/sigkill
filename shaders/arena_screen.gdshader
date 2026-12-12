@@ -65,7 +65,7 @@ vec2 face_uv() {
 float lines(float v, float every, float width) {
 	float d = abs(fract(v / every) - 0.5) * every;
 	float fw = max(fwidth(v), 0.0001);
-	return smoothstep(width * 0.5 + fw, width * 0.5 - fw, every * 0.5 - d);
+	return 1.0 - smoothstep(width * 0.5 - fw, width * 0.5 + fw, every * 0.5 - d);
 }
 
 vec3 terminal(vec2 uv) {

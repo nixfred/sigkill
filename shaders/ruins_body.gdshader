@@ -82,6 +82,10 @@ void fragment() {
 	vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), abs(n.y) > 0.99 ? vec3(1.0, 0.0, 0.0) : n));
 	vec2 face = side ? vec2(dot(world_pos, right), world_pos.y) : world_pos.xz;
 
+	// Hoist derivatives out of dynamic branches so 2x2 helper lanes stay uniform across material/edge borders.
+	vec3 bw = max(fwidth(bary), vec3(0.00001));
+	float world_fw = max(length(fwidth(world_pos)), 0.00001);
+
 	vec3 albedo = metal_color.rgb;
 	float rough = mix(0.42, 0.62, grime);
 	float metal = 0.65;
@@ -92,7 +96,7 @@ void fragment() {
 		ivec2 c = ivec2(floor(cell));
 		float tone = 0.72 + 0.56 * ruins_hash(c.x, c.y, 3);
 		vec2 f = abs(fract(cell) - 0.5);
-		float seam = ruins_line(0.5 - max(f.x, f.y), 0.05);
+		float seam = ruins_line_fw(0.5 - max(f.x, f.y), 0.05, world_fw / panel_m);
 		albedo *= tone * (1.0 - 0.55 * seam);
 		rough = mix(rough, 1.0, seam);
 		// Down into the abyss it gets darker and dirtier.
@@ -104,8 +108,8 @@ void fragment() {
 		metal = 0.0;
 		// Cracks through the glass, lit from inside (C37: a crazed network, crisp at any distance, where a ridged noise's
 		// crests read as blotches up close): fine crazing over some of a face, a few long cracks across it.
-		float fine = ruins_line(ruins_crack(face / 1.6 + vec2(3.1, 9.2)), 0.02) * step(0.55, ruins_noise(face * 0.3 + 3.0));
-		float long_crack = ruins_line(ruins_crack(face / 4.6 + vec2(1.7, 4.4)), 0.012);
+		float fine = ruins_line_fw(ruins_crack(face / 1.6 + vec2(3.1, 9.2)), 0.02, world_fw / 1.6) * step(0.55, ruins_noise(face * 0.3 + 3.0));
+		float long_crack = ruins_line_fw(ruins_crack(face / 4.6 + vec2(1.7, 4.4)), 0.012, world_fw / 4.6);
 		float vein = max(fine, long_crack) * smoothstep(0.25, 0.5, ruins_noise(face * 0.11 + 11.0));
 		vec3 vc = vein_tron.rgb * w3.x + vein_cyber.rgb * w3.y + vein_matrix.rgb * w3.z;
 		glow += vc * vein * 1.1;
@@ -128,7 +132,6 @@ void fragment() {
 
 	// The true edges, in the register's edge colour.
 	if (paint.g > 0.0) {
-		vec3 bw = max(fwidth(bary), vec3(0.00001));
 		vec3 near = smoothstep(bw * 0.5, bw * 1.6, bary);
 		float line = 1.0 - min(min(near.x, near.y), near.z);
 		vec3 ec = edge_tron.rgb * (w3.x * edge_energy.x) + edge_cyber.rgb * (w3.y * edge_energy.y) + edge_matrix.rgb * (w3.z * edge_energy.z);
@@ -137,9 +140,12 @@ void fragment() {
 
 	if (side && material != 2) {
 		// Tron: a scan of light climbing the towers.
-		float scan_y = mod(arena_clock * 7.0, 110.0) - 30.0;
-		float scan = exp(-pow((world_pos.y - scan_y) / 0.35, 2.0));
-		glow += edge_tron.rgb * scan * scan_energy * w3.x;
+		if (w3.x > 0.001) {
+			float scan_y = mod(arena_clock * 7.0, 110.0) - 30.0;
+			float scan_d = (world_pos.y - scan_y) / 0.35;
+			float scan = exp(-(scan_d * scan_d));
+			glow += edge_tron.rgb * scan * scan_energy * w3.x;
+		}
 		// Cyberpunk: rain running down the side faces, slick between the streaks.
 		if (w3.y > 0.01) {
 			float column = floor(face.x / 0.09);

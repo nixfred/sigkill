@@ -50,6 +50,10 @@ const RING_REACH := 3.0
 const AIRBORNE_MARGIN := 0.001
 ## Surfaces whose normal points at least this far up count as tops a voxel can land on.
 const TOP_NORMAL_Y := 0.7
+## Squared horizontal distance before a high-airborne descending voxel re-probes ground (0.5 m).
+const PROBE_STEP_SQ := 0.25
+## Minimum non-singular Basis scale written for fully faded voxels (strictly < derezz_test EPS 0.0001).
+const MIN_SCALE := 0.00005
 
 static var _meshes: Dictionary = {}
 static var _materials: Dictionary = {}
@@ -70,10 +74,12 @@ var _color := PackedColorArray()
 var _ground := PackedFloat32Array()  # local ground height under each voxel
 var _probe_at := PackedVector2Array()  # local XZ where that ground was measured
 var _age := 0.0
+var _sim_age := 0.0
 var _lifetime := 0.0
 var _accumulator := 0.0
 var _steps := 0
 var _probes := 0  # ground rays cast so far, for tests
+var _ray_query: PhysicsRayQueryParameters3D
 var _column: MeshInstance3D
 ## Its light's colour (A5): hostile red, or a daemon's own.
 var _glow := Palette.HOSTILE_RED
@@ -95,6 +101,10 @@ var captured_color := Color()
 ## for a player, a daemon's own colour for a daemon (A5).
 func start(base: Vector3, radius: float, height: float, shot_dir: Vector3, d: Derezz, rng_seed: int = 0, color: Color = Palette.HOSTILE_RED) -> void:
 	_d = d
+	_age = 0.0
+	_sim_age = 0.0
+	_accumulator = 0.0
+	_steps = 0
 	add_to_group(FX_GROUP)
 	global_transform = Transform3D(Basis.IDENTITY, base)
 	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -139,6 +149,13 @@ func start(base: Vector3, radius: float, height: float, shot_dir: Vector3, d: De
 	multimesh.use_colors = true
 	multimesh.mesh = _voxel_mesh(d.voxel_size)
 	multimesh.instance_count = count
+	# Conservative custom AABB covering the burst envelope so Godot stops rebuilding MultiMesh bounds each frame.
+	var reach := radius + (d.burst_speed + d.hit_push + d.spread) * _lifetime + 2.0
+	var top_y := height + maxf(d.burst_up, 0.0) * _lifetime + 4.0
+	var drop_y := PROBE_DEPTH * 0.25
+	custom_aabb = AABB(Vector3(-reach, -drop_y, -reach), Vector3(reach * 2.0, top_y + drop_y, reach * 2.0))
+	_ray_query = PhysicsRayQueryParameters3D.new()
+	_ray_query.collision_mask = d.ground_mask
 	material_override = _voxel_material(d.glow_energy)
 	_apply()
 	if count == 0:
@@ -242,36 +259,43 @@ func flashing() -> bool:
 
 func _simulate(step: float) -> void:
 	_steps += 1
+	_sim_age += step
 	var space := get_world_3d().direct_space_state
 	var fall := Vector3.DOWN * (_d.gravity * step)
 	var rest := _d.voxel_size * HALF
 	for i in _pos.size():
-		var v := _vel[i] + fall
-		var p := _pos[i] + v * step
-		var xz := Vector2(p.x, p.z)
+		if _sim_age >= _life[i]:
+			continue
+		var old_p := _pos[i]
+		var old_v := _vel[i]
 		var floor_y := _ground[i] + rest
-		# Measure the ground again every step a descending voxel has moved sideways at all:
-		# only a descending voxel can land, and one that only moves up and down keeps its
-		# ground. Measuring before it can sink means the ray, which starts above the higher of
-		# the old and new height, never starts inside the surface the voxel is about to hit.
+		# Fast skip for already settled stationary voxels (zero rays, zero work).
+		if old_v.x == 0.0 and old_v.y == 0.0 and old_v.z == 0.0 and absf(old_p.y - floor_y) <= AIRBORNE_MARGIN and Vector2(old_p.x, old_p.z) == _probe_at[i]:
+			continue
+		var v := old_v + fall
+		var p := old_p + v * step
+		var xz := Vector2(p.x, p.z)
+		# Re-probe ground only when descending near landing height (or spawn-surface height) or after
+		# crossing PROBE_STEP horizontally, using the single reused PhysicsRayQueryParameters3D object.
 		if v.y < 0.0 and xz != _probe_at[i]:
-			var was := _ground[i]
-			_ground[i] = _ground_below(space, Vector3(p.x, maxf(_pos[i].y, p.y), p.z))
-			_probe_at[i] = xz
-			# An airborne voxel that passed a higher surface's edge this step while dipping
-			# below its top may have crossed that top before it passed the edge: sweep the
-			# step to find out. A voxel sliding off an edge was on the top, not above it, so
-			# it drops without a sweep: that costs no ray, and it never depends on whether
-			# its height rounds a hair above the top, where a sweep would catch it on the edge.
-			if _ground[i] < was and p.y < was + rest and _pos[i].y > was + rest + AIRBORNE_MARGIN:
-				var top := _top_crossed(space, _pos[i] + Vector3.DOWN * rest, p + Vector3.DOWN * rest)
-				if not top.is_empty():
-					var at: Vector3 = (top["position"] as Vector3) - global_position
-					p.x = at.x
-					p.z = at.z
-					_ground[i] = at.y
-					_probe_at[i] = Vector2(at.x, at.z)
-			floor_y = _ground[i] + rest
+			var near_surface := p.y <= maxf(floor_y, rest) + 0.02
+			if near_surface or xz.distance_squared_to(_probe_at[i]) >= PROBE_STEP_SQ:
+				var was := _ground[i]
+				_ground[i] = _ground_below(space, Vector3(p.x, maxf(old_p.y, p.y), p.z))
+				_probe_at[i] = xz
+				# An airborne voxel that passed a higher surface's edge this step while dipping
+				# below its top may have crossed that top before it passed the edge: sweep the
+				# step to find out. A voxel sliding off an edge was on the top, not above it, so
+				# it drops without a sweep.
+				if _ground[i] < was and p.y < was + rest and old_p.y > was + rest + AIRBORNE_MARGIN:
+					var top := _top_crossed(space, old_p + Vector3.DOWN * rest, p + Vector3.DOWN * rest)
+					if not top.is_empty():
+						var at: Vector3 = (top["position"] as Vector3) - global_position
+						p.x = at.x
+						p.z = at.z
+						_ground[i] = at.y
+						_probe_at[i] = Vector2(at.x, at.z)
+				floor_y = _ground[i] + rest
 		if p.y < floor_y:
 			p.y = floor_y
 			if v.y < 0.0:
@@ -290,9 +314,10 @@ func _simulate(step: float) -> void:
 ## Local height of the first world surface below the local point `p`, or -INF if none.
 func _ground_below(space: PhysicsDirectSpaceState3D, p: Vector3) -> float:
 	var from := global_position + Vector3(p.x, p.y + _d.voxel_size, p.z)
-	var query := PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * PROBE_DEPTH, _d.ground_mask)
+	_ray_query.from = from
+	_ray_query.to = from + Vector3.DOWN * PROBE_DEPTH
 	_probes += 1
-	var hit := space.intersect_ray(query)
+	var hit := space.intersect_ray(_ray_query)
 	if hit.is_empty():
 		return -INF
 	return (hit["position"] as Vector3).y - global_position.y
@@ -302,8 +327,9 @@ func _ground_below(space: PhysicsDirectSpaceState3D, p: Vector3) -> float:
 ## as a ray hit, or an empty dictionary if there is none. Sides are ignored.
 func _top_crossed(space: PhysicsDirectSpaceState3D, from: Vector3, to: Vector3) -> Dictionary:
 	_probes += 1
-	var query := PhysicsRayQueryParameters3D.create(global_position + from, global_position + to, _d.ground_mask)
-	var hit := space.intersect_ray(query)
+	_ray_query.from = global_position + from
+	_ray_query.to = global_position + to
+	var hit := space.intersect_ray(_ray_query)
 	if hit.is_empty() or (hit["normal"] as Vector3).y < TOP_NORMAL_Y:
 		return {}
 	return hit
@@ -311,10 +337,12 @@ func _top_crossed(space: PhysicsDirectSpaceState3D, from: Vector3, to: Vector3) 
 
 func _apply() -> void:
 	for i in _pos.size():
-		var s := _fade[i]
+		var fade := _fade[i]
+		# Never write a zero-scale singular Basis (det == 0 produces invalid shader normals).
+		var s := maxf(fade, MIN_SCALE)
 		var xf := Transform3D(Basis(_axis[i], _angle[i]).scaled(Vector3(s, s, s)), _pos[i])
 		var c := _color[i]
-		c.a = s
+		c.a = fade
 		multimesh.set_instance_transform(i, xf)
 		multimesh.set_instance_color(i, c)
 		if i == capture_instance:

@@ -11,7 +11,7 @@ uniform float pulse = 0.0;
 void sky() {
 	float y = EYEDIR.y;
 	vec3 c = mix(horizon, zenith, smoothstep(0.0, 0.75, y));
-	c = mix(c, abyss, smoothstep(-0.05, -0.8, y));
+	c = mix(c, abyss, 1.0 - smoothstep(-0.8, -0.05, y));
 	c += glow * pow(max(-y, 0.0), 9.0) * (0.7 + 0.3 * pulse);
 	COLOR = c;
 }

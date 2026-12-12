@@ -97,7 +97,11 @@ vec3 grade(vec3 c, bool b) {
 	vec3 target = hue_target(hue_of(c), b);
 	vec3 tint;
 	if ((b ? light_b : light_a) > 0.5) {
-		tint = mix(b ? back_b.rgb : back_a.rgb, target, clamp(v * INK, 0.0, 1.0));
+		float ink_t = clamp(v * INK, 0.0, 1.0);
+		// Soft-knee highlight saturation preservation in light themes so bright beams and cores keep crisp contrast on paper.
+		float hi_punch = smoothstep(0.75, 1.4, v) * sat;
+		vec3 vivid = target * mix(1.0, 0.76, hi_punch);
+		tint = mix(b ? back_b.rgb : back_a.rgb, vivid, ink_t);
 	} else {
 		float top = max(target.r, max(target.g, target.b));
 		tint = target * min(v / max(top, 0.01), LIFT_MOST);

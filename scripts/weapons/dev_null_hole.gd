@@ -209,12 +209,19 @@ func _ready() -> void:
 		fx.follow(_look.device(), light_color)
 
 
+func _exit_tree() -> void:
+	if _hum != null and is_instance_valid(_hum):
+		_hum.stop()
+	if _boom != null and is_instance_valid(_boom):
+		_boom.stop()
+
+
 func _player_3d(stream: AudioStream, db: float) -> AudioStreamPlayer3D:
 	var p := AudioStreamPlayer3D.new()
 	p.stream = stream
 	p.volume_db = db
 	p.unit_size = 8.0
-	p.bus = SettingsApply.EFFECTS
+	p.bus = SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
 	add_child(p)
 	return p
 
@@ -352,6 +359,8 @@ func _open(at: Vector3) -> void:
 	phase = Phase.OPENING
 	open_age = 0.0
 	_tick_left = tuning.tick_s
+	_hum.global_position = core
+	_boom.global_position = core
 	_hum.play()
 	opened.emit(at)
 
@@ -382,7 +391,7 @@ func _hold_everything(delta: float) -> void:
 				continue
 			seen[piece] = true
 			if piece is BlackIce:
-				_refuse(piece)
+				_refuse(piece, space)
 			elif piece is IceBarrier:
 				_flicker_wall(piece, delta)
 			elif piece is HunterIce:
@@ -493,7 +502,7 @@ func _stretch(body: Node3D, middle: Vector3, distance: float) -> void:
 	art.stretch_toward(core - middle, depth)
 
 
-func _let_go(node: Node) -> void:
+func _let_go(node) -> void:
 	if not held.has(node):
 		return
 	var trail = held[node].get("trail")
@@ -507,11 +516,11 @@ func _let_go(node: Node) -> void:
 
 
 ## Black ICE (I3): never pulled, held or hurt; it flashes once, and the readout says so.
-func _refuse(piece: Node3D) -> void:
+func _refuse(piece: Node3D, space: PhysicsDirectSpaceState3D) -> void:
 	if black_refused or not piece.has_method("present_now") or not piece.present_now():
 		return
 	var at: Vector3 = (piece as IcePiece).aim_point()
-	if Vector2(at.x - core.x, at.z - core.z).length() > reach:
+	if Vector2(at.x - core.x, at.z - core.z).length() > reach or absf(at.y - core.y) > REACH_HIGH_M or not _in_sight(at, space):
 		return
 	black_refused = true
 	if piece.get("art") != null and piece.art.has_method("flash"):
@@ -595,6 +604,7 @@ func _implode() -> void:
 	for node in held.keys():
 		_let_go(node)
 	_hum.stop()
+	_boom.global_position = core
 	_boom.play()
 	_look.implode(core)
 	collapsed.emit(core)
@@ -605,6 +615,7 @@ func _close() -> void:
 	if phase == Phase.DONE:
 		return
 	phase = Phase.DONE
+	_flicker.clear()
 	finished.emit()
 	# The boom plays out on its own; the hole goes once it has.
 	var wait := _boom.stream.get_length() if _boom.playing and _boom.stream != null else 0.0

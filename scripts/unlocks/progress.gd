@@ -105,13 +105,15 @@ func clear() -> void:
 ## profile.
 func load_file() -> String:
 	clear()
+	_dirty = false
+	_since_save = 0.0
 	if path == "":
 		last_load = "defaults"
 		return last_load
-	if not FileAccess.file_exists(path):
+	if not FileAccess.file_exists(path) and not FileAccess.file_exists(SettingsFile.backup_path(path)):
 		last_load = "missing"
 		return last_load
-	var doc := SettingsFile.read(path)
+	var doc := SettingsFile.read(path, SettingsFile.PROGRESS_MAX_BYTES)
 	if doc.is_empty() or not doc.has(PROGRESS) or doc[PROGRESS].get("format") != FORMAT:
 		last_load = "unreadable"
 		return last_load
@@ -137,7 +139,6 @@ func load_file() -> String:
 ## Writes the whole profile to `path`, keeping anything else the file holds. False with no path or a failed
 ## write (the run goes on with what it has).
 func save() -> bool:
-	_dirty = false
 	_since_save = 0.0
 	if path == "":
 		return false
@@ -149,7 +150,10 @@ func save() -> bool:
 		choices["skin_" + weapon] = skins[weapon]
 	for weapon in mods:
 		choices["mod_" + weapon] = true
-	return SettingsFile.write_sections(path, {PROGRESS: {"format": FORMAT}, FEATS_SECTION: counts, UNLOCKED: held.duplicate(), LOADOUT: choices})
+	var ok := SettingsFile.write_sections(path, {PROGRESS: {"format": FORMAT}, FEATS_SECTION: counts, UNLOCKED: held.duplicate(), LOADOUT: choices}, SettingsFile.PROGRESS_MAX_BYTES)
+	if ok:
+		_dirty = false
+	return ok
 
 
 ## Saves counts that changed, at most every SAVE_EVERY_S of `delta` seconds (a round's end and quitting save
@@ -231,6 +235,7 @@ func choose_skin(weapon: String, skin: String) -> bool:
 		skins.erase(weapon)
 	else:
 		skins[weapon] = skin
+	_dirty = true
 	save()
 	return true
 
@@ -244,6 +249,7 @@ func choose_mod(weapon: String, on: bool) -> bool:
 		mods[weapon] = true
 	else:
 		mods.erase(weapon)
+	_dirty = true
 	save()
 	return true
 
@@ -256,9 +262,31 @@ func grant_weapon(weapon: String) -> bool:
 	if def == null or held.has(key):
 		return false
 	held[key] = true
+	_dirty = true
 	save()
 	unlocked.emit(weapon, CAMPAIGN, "%s  (campaign weapon)" % def.short_name)
 	return true
+
+
+## Hands out every newly earned campaign weapon in `weapons` in one save (instead of one rewrite per weapon),
+## emitting `unlocked` once per newly held weapon in order. Returns the newly granted weapon ids.
+func grant_weapons(weapons: PackedStringArray) -> PackedStringArray:
+	var granted := PackedStringArray()
+	var notices: Array = []
+	for weapon in weapons:
+		var def := _weapon_def(weapon)
+		var key := key_of(weapon, CAMPAIGN)
+		if def == null or held.has(key):
+			continue
+		held[key] = true
+		granted.append(weapon)
+		notices.append([weapon, "%s  (campaign weapon)" % def.short_name])
+	if not granted.is_empty():
+		_dirty = true
+		save()
+		for item in notices:
+			unlocked.emit(item[0], CAMPAIGN, item[1])
+	return granted
 
 
 ## True when the campaign has handed weapon `weapon` out (anything with --unlock-all).
@@ -270,6 +298,7 @@ func has_weapon(weapon: String) -> bool:
 ## the run.
 func reset() -> bool:
 	clear()
+	_dirty = true
 	return save()
 
 
@@ -303,6 +332,8 @@ static func judged_feat(node: Node, feat: String, n: int = 1) -> void:
 ## True where this machine's own results earn feats: the daemons' director deciding (alone or hosting, the
 ## daemons fighting back).
 static func judges_here(node: Node) -> bool:
+	if not is_instance_valid(node):
+		return false
 	var director := DaemonDirector.of(node)
 	return director != null and director.mode == DaemonDirector.Mode.RUN
 

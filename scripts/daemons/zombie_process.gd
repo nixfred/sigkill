@@ -61,6 +61,8 @@ const STEP_H := 0.13
 ## ahead of its home each lurch and drag lands, in strides of its motion.
 const STRIDE_M := 0.7
 const LEAD := 0.5
+## Frame-rate-independent velocity smoothing rate (1/s) so driven stride lead stays smooth at >60Hz.
+const VEL_ALPHA := 8.0
 ## The cannon's charge bands, and the voxel arm's longest and the most it sheds.
 const BANDS := 3
 const ARM_VOXELS := 9
@@ -199,8 +201,10 @@ func _pose(t: float, delta: float) -> void:
 		_gait_s = _stride + _phase
 		_going = Vector3.ZERO
 	else:
-		_going = -_carry.origin / delta if delta > 0.0 else Vector3.ZERO
-		_going.y = 0.0
+		var step_go := -_carry.origin
+		step_go.y = 0.0
+		if delta > 0.0:
+			_going = _going * exp(-VEL_ALPHA * delta) + step_go * VEL_ALPHA
 		_gait_s += (_stride_hz + _going.length() / STRIDE_M) * delta
 		progress = _progress_of(_gait_s)
 	var yaw := _yaw_at(progress)
@@ -481,6 +485,7 @@ func _muzzle() -> Vector3:
 
 func _on_return() -> void:
 	_was_driven = false
+	_going = Vector3.ZERO
 
 
 static func _knee_at(hip: Vector3, foot: Vector3, pole: Vector3) -> Vector3:

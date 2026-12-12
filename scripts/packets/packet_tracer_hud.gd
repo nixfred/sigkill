@@ -9,11 +9,14 @@ extends CanvasLayer
 ## it goes bad a vignette and TIMEOUT with the burst's key; the results card at the end. Reads only the mode.
 
 const Palette = preload("res://scripts/palette.gd")
+const Controls = preload("res://scripts/controls.gd")
 const SpeedShader = preload("res://shaders/net_speed.gdshader")
-const PANEL_AT := Vector2(16, 98)
+const PANEL_AT := Vector2(16, 118)
 const PANEL_W := 430.0
 const COMPACT_W := 1280.0
 const LINE := 17.0
+const LINE_COMPACT := 14.5
+const BOTTOM_CLEAR := 118.0
 const ALPHA := 0.82
 const TITLE := "PACKET TRACER"
 const CHIP := "invented network"
@@ -109,20 +112,32 @@ func _process(delta: float) -> void:
 	_view.queue_redraw()
 
 
-## The trace as traceroute prints it: its head line, then a line a hop (a lost packet's "* * *").
+## The trace as traceroute prints it: its head line, then a line a hop (consecutive lost packets on the same hop folded).
 func trace_lines() -> PackedStringArray:
 	var out := PackedStringArray()
 	if mode == null:
 		return out
 	var target := NetBook.machine(NetBook.TARGET)
 	out.append("traceroute to %s (%s), %d hops" % [NetBook.TARGET, NetBook.address(target), NetBook.hops()])
-	for row in mode.trace:
-		if int(row["hop"]) == 0:
+	var i := 0
+	while i < mode.trace.size():
+		var row: Dictionary = mode.trace[i]
+		var hop := int(row["hop"])
+		if hop == 0:
+			i += 1
 			continue
 		if bool(row["lost"]):
-			out.append("%2d  * * *" % int(row["hop"]))
+			var count := 1
+			while i + count < mode.trace.size() and bool(mode.trace[i + count]["lost"]) and int(mode.trace[i + count]["hop"]) == hop:
+				count += 1
+			if count == 1:
+				out.append("%2d  * * *" % hop)
+			else:
+				out.append("%2d  * * *  (x%d)" % [hop, count])
+			i += count
 		else:
-			out.append("%2d  %s (%s)  %.1f ms" % [int(row["hop"]), str(row["id"]), str(row["addr"]), float(row["ms"])])
+			out.append("%2d  %s (%s)  %.1f ms" % [hop, str(row["id"]), str(row["addr"]), float(row["ms"])])
+			i += 1
 	return out
 
 
@@ -203,14 +218,35 @@ func _draw_view() -> void:
 		return
 	_draw_panel(v, compact)
 	_draw_stack(v, compact)
+	_draw_port_cue(v, compact)
 
 
 func _draw_panel(v: Control, compact: bool) -> void:
-	var main := lines()
+	var all_lines := lines()
 	var notes: Array = mode.events.slice(maxi(mode.events.size() - (1 if compact else 2), 0))
 	var accent := Palette.TEAL
 	var w := PANEL_W if not compact else 360.0
-	var h := 30.0 + LINE * (main.size() - 1) + 16.0 + LINE * notes.size() + 12.0
+	var lh := LINE_COMPACT if compact else LINE
+	var max_h := maxf(v.size.y - PANEL_AT.y - BOTTOM_CLEAR, 140.0)
+	var main := all_lines
+	var h := 30.0 + lh * (main.size() - 1) + 16.0 + lh * notes.size() + 12.0
+	if h > max_h and main.size() > 6:
+		# Cap visible middle trace rows so the live panel never overlaps the bottom HUD at 960x540 (Law 17).
+		var trace_count := trace_lines().size()
+		var tail_count := main.size() - 1 - trace_count
+		var avail_rows := maxi(int(floor((max_h - 58.0 - lh * notes.size()) / lh)) - tail_count, 3)
+		if trace_count > avail_rows:
+			var keep_tail := maxi(avail_rows - 2, 1)
+			var skipped := trace_count - 1 - keep_tail
+			var trimmed := PackedStringArray()
+			trimmed.append(main[0])
+			trimmed.append(main[1])  # traceroute header
+			trimmed.append("    ... %d earlier trace rows" % skipped)
+			for idx in range(1 + trace_count - keep_tail, main.size()):
+				trimmed.append(main[idx])
+			main = trimmed
+			h = 30.0 + lh * (main.size() - 1) + 16.0 + lh * notes.size() + 12.0
+	h = minf(h, max_h)
 	var rect := Rect2(PANEL_AT, Vector2(w, h))
 	v.draw_rect(rect, Color(Palette.VOID, ALPHA))
 	v.draw_rect(Rect2(rect.position, Vector2(3, h)), accent)
@@ -224,35 +260,45 @@ func _draw_panel(v: Control, compact: bool) -> void:
 	v.draw_rect(Rect2(cx, y - 13, cw, 16), Color(Palette.MINT, 0.16))
 	v.draw_rect(Rect2(cx, y - 13, cw, 16), Palette.MINT, false, 1.0)
 	v.draw_string(_font, Vector2(cx + 6, y), CHIP, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.MINT)
-	var size := 12 if compact else 13
+	var size := 11 if compact else 13
+	var next_link := mode.next_link()
+	var next_jitter := next_link.jitter(mode.clock()) if next_link != null else 0.0
 	for i in range(1, main.size()):
-		y += LINE
+		y += lh
 		var line: String = main[i]
 		var colour := Palette.MINT
-		if line.begins_with("traceroute"):
+		if line.begins_with("traceroute") or line.begins_with("    ..."):
 			colour = Color(Palette.MINT, 0.7)
 		elif line.contains("* * *"):
 			colour = RST
 		elif line.begins_with("HOP") or line.begins_with("RIDING") or line.begins_with("ROUTE UP") or line.begins_with("PACKET") or line.begins_with("TRACE"):
-			y += 4
+			y += 3.0 if compact else 4.0
 			colour = Palette.FLASH if not line.begins_with("PACKET") else RST
 			if line.ends_with(" HELD"):
 				colour = Color(0.86, 0.45, 1.0)
 		elif line.begins_with("next:"):
-			colour = Palette.LIME if line.ends_with(" UP") else (AMBER if line.ends_with("TIMEOUT") or line.ends_with("SYN") else (RST if line.ends_with("DROPPED") or line.ends_with("NO ROUTE") else Palette.MINT))
+			if line.ends_with(" UP"):
+				colour = Palette.LIME.lerp(AMBER, next_jitter * 0.85)
+			elif line.ends_with("TIMEOUT") or line.ends_with("SYN"):
+				colour = AMBER
+			elif line.ends_with("DROPPED") or line.ends_with("NO ROUTE"):
+				colour = RST
 		elif line.begins_with("drops"):
 			colour = Color(Palette.MINT, 0.8)
 		v.draw_string(_font, Vector2(x, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, _fit(line, w - 24, size), colour)
 		if line.begins_with("RIDING"):
 			var u := clampf(float(mode.ride["u"]), 0.0, 1.0)
-			v.draw_rect(Rect2(x, y + 5, (w - 28), 2), Color(accent, 0.25))
-			v.draw_rect(Rect2(x, y + 5, (w - 28) * u, 2), Palette.FLASH)
-	y += 8.0
-	v.draw_rect(Rect2(x, y, w - 28, 1), Color(accent, 0.3))
-	for e in notes:
-		y += LINE
-		var age: float = mode.clock() - float(e["t"])
-		v.draw_string(_font, Vector2(x, y), str(e["text"]), HORIZONTAL_ALIGNMENT_LEFT, -1, _fit(str(e["text"]), w - 24, 12), Color(Palette.MINT, clampf(1.2 - age / 12.0, 0.4, 1.0)))
+			v.draw_rect(Rect2(x, y + 4, (w - 28), 2), Color(accent, 0.25))
+			v.draw_rect(Rect2(x, y + 4, (w - 28) * u, 2), Palette.FLASH)
+	y += 6.0 if compact else 8.0
+	if y + lh <= rect.end.y:
+		v.draw_rect(Rect2(x, y, w - 28, 1), Color(accent, 0.3))
+		for e in notes:
+			y += lh
+			if y > rect.end.y - 4.0:
+				break
+			var age: float = mode.clock() - float(e["t"])
+			v.draw_string(_font, Vector2(x, y), str(e["text"]), HORIZONTAL_ALIGNMENT_LEFT, -1, _fit(str(e["text"]), w - 24, 11 if compact else 12), Color(Palette.MINT, clampf(1.2 - age / 12.0, 0.4, 1.0)))
 
 
 ## The font size `size` shrunk (to FIT_MOST at the least) until `text` fits `width`: a panel line is never cut off.
@@ -263,22 +309,52 @@ func _fit(text: String, width: float, size: int) -> int:
 	return n
 
 
-## On a ride, its state now: INTERCEPTED while it is held, the link going bad (TIMEOUT, the burst's key while it is still
-## to spend), RST, BURST; else {}. Pulses while it lasts.
+func _jump_label() -> String:
+	var binds = GameSettings.current().value("controls", "binds")
+	var bind: String = str(binds.get("jump", "")) if binds is Dictionary else ""
+	if bind == "":
+		bind = Controls.default_bind("jump")
+	var label := Controls.bind_label(bind)
+	return label if label != "" and label != "none" else "Space"
+
+
+func _danger_entry(link: NetLink) -> Dictionary:
+	if link.state == NetLink.State.FLAKY:
+		var sub := "[%s / A] burst through" % _jump_label() if int(mode.ride["bursts"]) == 0 else "bursting"
+		return {"head": "TIMEOUT %.1f" % maxf(NetLink.FLAKY_S - link.state_t, 0.0), "sub": sub, "color": AMBER, "alpha": 1.0, "pulse": true}
+	if link.state == NetLink.State.DROPPED:
+		return {"head": "RST", "sub": "the link is tearing", "color": RST, "alpha": 1.0, "pulse": true}
+	return {}
+
+
+## On a ride, its primary state now: INTERCEPTED while it is held, the link going bad (TIMEOUT, the burst's key while
+## it is still to spend), RST, BURST; else {}. Pulses while it lasts.
 func _ride_entry() -> Dictionary:
 	if mode == null or mode.ride.is_empty():
 		return {}
 	var link: NetLink = mode.net.links[int(mode.ride["link"])]
 	if bool(mode.ride["held"]):
 		return {"head": "INTERCEPTED", "sub": "shoot the man in the middle", "color": Color(0.86, 0.3, 1.0), "alpha": 1.0, "pulse": true}
-	if link.state == NetLink.State.FLAKY:
-		var sub := "[Space] burst through" if int(mode.ride["bursts"]) == 0 else "bursting"
-		return {"head": "TIMEOUT %.1f" % maxf(NetLink.FLAKY_S - link.state_t, 0.0), "sub": sub, "color": AMBER, "alpha": 1.0, "pulse": true}
-	if link.state == NetLink.State.DROPPED:
-		return {"head": "RST", "sub": "the link is tearing", "color": RST, "alpha": 1.0, "pulse": true}
+	var danger := _danger_entry(link)
+	if not danger.is_empty():
+		return danger
 	if float(mode.ride["burst"]) > 0.0:
 		return {"head": "BURST", "sub": "", "color": Palette.FLASH, "alpha": 1.0, "pulse": true}
 	return {}
+
+
+## All active ride-state plates (if held while a link is already FLAKY/DROPPED, never hide TIMEOUT/RST behind INTERCEPTED).
+func _ride_entries() -> Array:
+	var out: Array = []
+	var first := _ride_entry()
+	if not first.is_empty():
+		out.append(first)
+	if mode != null and not mode.ride.is_empty() and bool(mode.ride["held"]):
+		var link: NetLink = mode.net.links[int(mode.ride["link"])]
+		var danger := _danger_entry(link)
+		if not danger.is_empty():
+			out.append(danger)
+	return out
 
 
 ## The event banner now (a hop, a misroute, a lost packet...), fading in and out over BANNER_S; else {}.
@@ -296,7 +372,11 @@ func layout(size: Vector2, compact: bool) -> Array:
 	var out: Array = []
 	var big := 26 if compact else 40
 	var y := size.y * STACK_AT
-	for e in [_ride_entry(), _event_entry()]:
+	var candidates := _ride_entries()
+	candidates.append(_event_entry())
+	for e in candidates:
+		if out.size() >= 2:
+			break
 		if e.is_empty() or (not out.is_empty() and out[0]["head"] == e["head"]):
 			continue
 		var hw := _font.get_string_size(e["head"], HORIZONTAL_ALIGNMENT_LEFT, -1, big).x
@@ -340,22 +420,57 @@ func _draw_stack(v: Control, compact: bool) -> void:
 			v.draw_string(_font, Vector2(rect.position.x + (rect.size.x - sw) * 0.5, hy + 30.0), e["sub"], HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(Palette.MINT.lerp(accent, 0.25), a))
 
 
+func _draw_port_cue(v: Control, compact: bool) -> void:
+	var prog := mode.board_progress()
+	if prog > 0.0:
+		var c := Vector2(v.size.x * 0.5, v.size.y * 0.5)
+		var r := 24.0 if compact else 30.0
+		v.draw_arc(c, r, 0.0, TAU, 32, Color(Palette.VOID, 0.65), 4.0)
+		v.draw_arc(c, r, -PI * 0.5, -PI * 0.5 + TAU * prog, 32, Palette.TEAL, 2.5)
+		var label := "SYNCING %d%%" % int(round(prog * 100.0))
+		var fs := 11 if compact else 13
+		var lw := _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		v.draw_rect(Rect2(c.x - lw * 0.5 - 8.0, c.y + r + 8.0, lw + 16.0, fs + 8.0), Color(Palette.VOID, 0.75))
+		v.draw_string(_font, Vector2(c.x - lw * 0.5, c.y + r + fs + 11.0), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Palette.TEAL)
+		return
+	var hint := mode.port_hint()
+	if hint != "":
+		var fs := 11 if compact else 13
+		var hw := _font.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var x := (v.size.x - hw) * 0.5
+		var y := v.size.y * 0.5 + (40.0 if compact else 50.0)
+		v.draw_rect(Rect2(x - 10.0, y - fs - 3.0, hw + 20.0, fs + 10.0), Color(Palette.VOID, 0.72))
+		v.draw_string(_font, Vector2(x, y), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(Palette.MINT, 0.85))
+
+
 func _draw_results(v: Control, compact: bool) -> void:
 	var rows := result_lines()
-	var size := 15 if not compact else 11
+	var size := 15 if not compact else 12
+	var max_h := maxf(v.size.y - 24.0, 160.0)
+	var head_h := 78.0
+	var foot_h := 56.0
 	var lh := size + 9.0
+	var h := head_h + lh * rows.size() + foot_h
+	while h > max_h and size > 9:
+		size -= 1
+		lh = size + 6.0
+		head_h = 66.0
+		foot_h = 44.0
+		h = head_h + lh * rows.size() + foot_h
+	if h > max_h:
+		lh = maxf((max_h - head_h - foot_h) / maxf(float(rows.size()), 1.0), float(size) + 1.0)
+		h = minf(head_h + lh * rows.size() + foot_h, max_h)
 	var w := 0.0
 	for r in rows:
 		w = maxf(w, _font.get_string_size(r, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x)
-	w = maxf(w, 520.0) + 48.0
-	var h := 78.0 + lh * rows.size() + 60.0
-	var at := Vector2((v.size.x - w) * 0.5, (v.size.y - h) * 0.5)
+	w = minf(maxf(w, 520.0 if not compact else 440.0) + 48.0, v.size.x - 24.0)
+	var at := Vector2((v.size.x - w) * 0.5, clampf((v.size.y - h) * 0.5, 12.0, maxf(v.size.y - h - 12.0, 12.0)))
 	v.draw_rect(Rect2(at, Vector2(w, h)), Color(Palette.VOID, 0.88))
 	v.draw_rect(Rect2(at, Vector2(w, h)), Color(Palette.TEAL, 0.9), false, 2.0)
 	v.draw_rect(Rect2(at, Vector2(w, 3)), Palette.TEAL)
-	v.draw_string(_font, at + Vector2(24, 40), "TRACE COMPLETE", HORIZONTAL_ALIGNMENT_LEFT, -1, size + 10, Palette.TEAL)
-	v.draw_string(_font, at + Vector2(24, 62), "every machine and address here is made up; no packet left this game", HORIZONTAL_ALIGNMENT_LEFT, w - 48, size - 3, Color(Palette.MINT, 0.7))
-	var y := at.y + 96.0
+	v.draw_string(_font, at + Vector2(24, 36 if head_h < 72.0 else 40), "TRACE COMPLETE", HORIZONTAL_ALIGNMENT_LEFT, -1, size + 8, Palette.TEAL)
+	v.draw_string(_font, at + Vector2(24, 54 if head_h < 72.0 else 62), "every machine and address here is made up; no packet left this game", HORIZONTAL_ALIGNMENT_LEFT, w - 48, maxi(size - 3, 9), Color(Palette.MINT, 0.7))
+	var y := at.y + head_h + 14.0
 	for i in rows.size():
 		var line: String = rows[i]
 		var colour := Palette.MINT
@@ -365,6 +480,7 @@ func _draw_results(v: Control, compact: bool) -> void:
 			colour = RST
 		elif line.begins_with("hops") or line.begins_with("drops") or line.begins_with("kills"):
 			colour = Palette.FLASH
-		v.draw_string(_font, Vector2(at.x + 24, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, size, colour)
+		v.draw_string(_font, Vector2(at.x + 24, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, _fit(line, w - 48.0, size), colour)
 		y += lh
-	v.draw_string(_font, Vector2(at.x + 24, y + 14), "[Enter] trace it again    [Esc] menu", HORIZONTAL_ALIGNMENT_LEFT, -1, size - 2, Palette.HOSTILE_AMBER)
+	var foot_y := minf(y + 10.0, at.y + h - 14.0)
+	v.draw_string(_font, Vector2(at.x + 24, foot_y), "[Enter / A] trace it again    [Esc / Start] menu", HORIZONTAL_ALIGNMENT_LEFT, -1, maxi(size - 2, 10), Palette.HOSTILE_AMBER)

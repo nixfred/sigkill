@@ -42,11 +42,15 @@ extends RefCounted
 const Result = preload("res://scripts/ai/ai_source_result.gd")
 
 ## The agents Omarchy's default-agent setting can name (PRD 5.4, Omarchy 4.x). Omarchy writes
-## the canonical name, one line, and the same name is the agent's command.
+## the canonical name, one line, and the same name is the agent's command (except "local",
+## which routes straight to a local model server without searching PATH).
 const KNOWN_AGENTS: PackedStringArray = [
 	"pi", "omp", "opencode", "claude", "codex", "grok", "gemini", "openclaw", "hermes",
 	"copilot", "crush", "cursor-agent", "muse",
+	"local", "ori", "agy", "kimi", "qwen", "dsh", "mcode", "freebuff", "kilo", "devin", "amp",
 ]
+## Canonical Omarchy default-agent name meaning "use a local model server, not a CLI agent".
+const LOCAL_AGENT := "local"
 ## Where Omarchy keeps the setting, under the player's home directory.
 const AGENT_FILE_UNDER_HOME := ".config/omarchy/defaults/agent"
 ## Longest first line accepted, in bytes. A longer one counts as unset.
@@ -84,9 +88,12 @@ const PORT_LAST := 65535
 ## Pause between polls of a connection or a pipe, in microseconds.
 const POLL_SLEEP_USEC := 1000
 const SYSFS_ROOT := "/sys"
-## DRM cards and hwmon sensors looked at, card0 and hwmon0 upward.
+## DRM cards scanned (card0 upward) and legacy hwmon count constant (hwmon* is enumerated dynamically).
 const DRM_CARDS_SCANNED := 8
 const HWMON_SCANNED := 16
+## Sysfs GPUs at or below this VRAM total (e.g., 512 MiB integrated UMA or temp-only iGPU) still
+## allow nvidia-smi fallback so a discrete NVIDIA GPU on a hybrid machine is preferred.
+const UMA_VRAM_MAX_MIB := 1024
 ## Most bytes read from one /sys attribute.
 const SYSFS_VALUE_MAX_BYTES := 32
 ## nvidia-smi's fixed home, where NVIDIA's driver utilities install it. Nothing earlier on
@@ -222,7 +229,7 @@ class GpuState:
 					if rest.is_empty():
 						return true
 					keep(rest)
-			if Time.get_ticks_msec() > deadline or (job != null and job.is_cancelled()):
+			if deadline < 0 or Time.get_ticks_msec() > deadline or (job != null and job.is_cancelled()):
 				return false
 			if chunk.is_empty():
 				OS.delay_usec(smi_sleep_usec)
@@ -254,7 +261,7 @@ class GpuState:
 	## Without waiting: if an earlier nvidia-smi has exited, collects it and returns its
 	## output ("" if it failed); null if there is none or it is still running.
 	func collect_if_done() -> Variant:
-		if smi_pid == 0 or not pump(Time.get_ticks_msec(), null):
+		if smi_pid == 0 or not pump(-1, null):
 			return null
 		return finish()
 
@@ -281,7 +288,7 @@ func detect() -> Result:
 	var agent := read_agent()
 	result.agent_state = agent[0]
 	result.agent = agent[1]
-	if result.agent_state == Result.AgentState.KNOWN:
+	if result.agent_state == Result.AgentState.KNOWN and result.agent != LOCAL_AGENT:
 		result.agent_cli_present = cli_present(result.agent)
 	if not _job.is_cancelled():
 		var ollama := probe_ollama()
@@ -305,7 +312,7 @@ func detect() -> Result:
 ## answered and lists at least one model, since a server with none cannot answer; else
 ## the scripted guide with "AI off". Unknown and unset agents fall through.
 static func resolve(result: Result) -> void:
-	if result.agent_state == Result.AgentState.KNOWN and result.agent_cli_present:
+	if result.agent_state == Result.AgentState.KNOWN and result.agent_cli_present and result.agent != LOCAL_AGENT:
 		result.source = Result.Source.AGENT
 		result.source_name = result.agent
 	elif result.ollama_reachable and result.ollama_model_count > 0:
@@ -458,7 +465,7 @@ static func parse_agent_line(bytes: PackedByteArray) -> Array:
 ## not a directory, of that name with any execute bit. Names outside KNOWN_AGENTS are
 ## refused, so nothing but a listed command name is ever looked up.
 func cli_present(agent_name: String) -> bool:
-	if not KNOWN_AGENTS.has(agent_name):
+	if agent_name == LOCAL_AGENT or not KNOWN_AGENTS.has(agent_name):
 		return false
 	return find_command(agent_name) != ""
 
@@ -1060,10 +1067,18 @@ func poll_gpu() -> Dictionary:
 	var reading := {}
 	if due:
 		reading = _read_sysfs_gpu()
-		if not reading["available"]:
-			reading = _read_nvidia_smi(state)
+		var need_smi: bool = not reading["available"] or int(reading["vram_total_mib"]) <= UMA_VRAM_MAX_MIB
+		if need_smi:
+			var smi := _read_nvidia_smi(state)
+			if smi.is_empty():
+				# Transient nvidia-smi timeout or cancel: keep the last valid cached reading
+				# rather than blanking telemetry or downgrading a discrete GPU to an iGPU.
+				if not reading["available"] or _has_better_cached_gpu(state, reading):
+					reading = {}
+			elif smi["available"] and (not reading["available"] or _prefer_gpu(smi, reading)):
+				reading = smi
 		elif state.smi_pid != 0:
-			_tidy_smi(state)  # /sys answers now, but an earlier nvidia-smi still needs reaping
+			_tidy_smi(state)  # discrete /sys GPU answers now, reap any earlier nvidia-smi
 	elif state.smi_pid != 0:
 		reading = _tidy_smi(state)  # not due: no new start, but an earlier one may have answered
 	state.mutex.lock()
@@ -1106,22 +1121,59 @@ static func _no_gpu() -> Dictionary:
 	return {"available": false, "source": "none", "util_percent": -1, "vram_used_mib": -1, "vram_total_mib": -1, "temp_c": -1}
 
 
-## The first DRM card under sysfs_root that reports busy percent or VRAM.
+## True if `candidate` should be preferred over `current`: highest VRAM total wins (discrete
+## GPU over integrated UMA), breaking ties by presence of utilization and temperature sensors.
+static func _prefer_gpu(candidate: Dictionary, current: Dictionary) -> bool:
+	if not current.get("available", false):
+		return true
+	var cand_vram := int(candidate.get("vram_total_mib", -1))
+	var curr_vram := int(current.get("vram_total_mib", -1))
+	if cand_vram != curr_vram:
+		return cand_vram > curr_vram
+	var cand_util := 1 if int(candidate.get("util_percent", -1)) >= 0 else 0
+	var curr_util := 1 if int(current.get("util_percent", -1)) >= 0 else 0
+	if cand_util != curr_util:
+		return cand_util > curr_util
+	var cand_temp := 1 if int(candidate.get("temp_c", -1)) >= 0 else 0
+	var curr_temp := 1 if int(current.get("temp_c", -1)) >= 0 else 0
+	return cand_temp > curr_temp
+
+
+static func _has_better_cached_gpu(state: GpuState, candidate: Dictionary) -> bool:
+	state.mutex.lock()
+	var cached := state.reading
+	state.mutex.unlock()
+	return not cached.is_empty() and cached.get("available", false) and _prefer_gpu(cached, candidate)
+
+
+## Best DRM card under sysfs_root (prefers highest VRAM discrete GPU across all cards; supports
+## AMD amdgpu and Intel Arc/Xe/i915 VRAM and hwmon temperature sensors past hwmon15).
 func _read_sysfs_gpu() -> Dictionary:
+	var best := _no_gpu()
 	for card in DRM_CARDS_SCANNED:
 		var device := sysfs_root.path_join("class/drm/card%d/device" % card)
+		if not DirAccess.dir_exists_absolute(device):
+			continue
 		var busy := _in_range(_read_sysfs_int(device.path_join("gpu_busy_percent")), PERCENT_LAST)
 		var used := _read_sysfs_int(device.path_join("mem_info_vram_used"))
 		var total := _read_sysfs_int(device.path_join("mem_info_vram_total"))
-		if busy < 0 and total <= 0:
+		if total <= 0:
+			# Intel Arc / i915 local memory sysfs attributes (bytes).
+			var lmem_total := _read_sysfs_int(device.path_join("lmem_total_bytes"))
+			if lmem_total > 0:
+				total = lmem_total
+				var lmem_avail := _read_sysfs_int(device.path_join("lmem_avail_bytes"))
+				if lmem_avail >= 0:
+					used = maxi(lmem_total - lmem_avail, 0)
+			else:
+				# Intel Xe discrete VRAM size attribute (bytes).
+				var xe_total := _read_sysfs_int(device.path_join("tile0/memory/vram0/size"))
+				if xe_total > 0:
+					total = xe_total
+		var temp := _read_sysfs_temp(device)
+		if busy < 0 and total <= 0 and temp < 0:
 			continue
-		var temp := -1
-		for sensor in HWMON_SCANNED:
-			var milli := _read_sysfs_int(device.path_join("hwmon/hwmon%d/temp1_input" % sensor))
-			if milli >= 0:
-				temp = _in_range(roundi(milli / MILLIDEGREES_PER_DEGREE), TEMP_C_LAST)
-				break
-		return {
+		var candidate := {
 			"available": true,
 			"source": "sysfs",
 			"util_percent": busy,
@@ -1129,7 +1181,25 @@ func _read_sysfs_gpu() -> Dictionary:
 			"vram_total_mib": _in_range(total / BYTES_PER_MIB, VRAM_MIB_LAST) if total > 0 else -1,
 			"temp_c": temp,
 		}
-	return _no_gpu()
+		if _prefer_gpu(candidate, best):
+			best = candidate
+	return best
+
+
+## Reads temperature in whole degrees C from any hwmon* directory under `device/hwmon`.
+static func _read_sysfs_temp(device: String) -> int:
+	var hwmon_dir := device.path_join("hwmon")
+	if not DirAccess.dir_exists_absolute(hwmon_dir):
+		return -1
+	var subs := DirAccess.get_directories_at(hwmon_dir)
+	subs.sort()
+	for sub in subs:
+		if not sub.begins_with("hwmon"):
+			continue
+		var milli := _read_sysfs_int(hwmon_dir.path_join(sub).path_join("temp1_input"))
+		if milli >= 0:
+			return _in_range(roundi(milli / MILLIDEGREES_PER_DEGREE), TEMP_C_LAST)
+	return -1
 
 
 ## A whole number from one /sys attribute, or -1 if it is missing or not a plain number.
@@ -1148,14 +1218,15 @@ static func _in_range(value: int, last: int) -> int:
 	return value if value >= 0 and value <= last else -1
 
 
-## Runs nvidia-smi with exactly NVIDIA_SMI_ARGS and reads the first GPU's line. Never two
+## Runs nvidia-smi with exactly NVIDIA_SMI_ARGS and selects the best GPU line. Never two
 ## at once: one still running from an earlier poll is checked on, without waiting, and its
-## output used once it has exited; until then no new one starts.
+## output used once it has exited; until then no new one starts. Returns {} on transient
+## timeout/cancel so poll_gpu() retains the last valid GPU reading.
 func _read_nvidia_smi(state: GpuState) -> Dictionary:
 	if state.smi_pid != 0:
 		var late := _tidy_smi(state)
 		if late.is_empty():
-			return state.reading.duplicate() if not state.reading.is_empty() else _no_gpu()
+			return {}
 		return late
 	var path := nvidia_smi_path
 	if path.is_empty() or not path.is_absolute_path() or DirAccess.dir_exists_absolute(path):
@@ -1170,35 +1241,40 @@ func _read_nvidia_smi(state: GpuState) -> Dictionary:
 	state.mutex.unlock()
 	state.adopt(run, NVIDIA_SMI_OUTPUT_MAX_BYTES, POLL_SLEEP_USEC)
 	if not state.pump(Time.get_ticks_msec() + nvidia_smi_timeout_ms, _job):
-		return _no_gpu()  # still running: left to exit on its own, never killed
+		return {}  # still running: left to exit on its own, never killed; retain last valid reading
 	var output := state.finish()
 	return parse_nvidia_smi(output) if output != "" else _no_gpu()
 
 
-## The first line of nvidia-smi's CSV: utilization %, memory used MiB, memory total MiB,
-## temperature C. A field that is not a plain whole number in range, such as "[N/A]",
-## becomes -1.
+## Parses all lines of nvidia-smi's CSV (utilization %, memory used MiB, memory total MiB,
+## temperature C) and selects the GPU with the largest VRAM total. A field that is not a
+## plain whole number in range, such as "[N/A]", becomes -1.
 static func parse_nvidia_smi(text: String) -> Dictionary:
 	var lines := text.split("\n", false)
 	if lines.is_empty():
 		return _no_gpu()
-	var fields := lines[0].split(",")
-	if fields.size() != NVIDIA_SMI_FIELDS:
-		return _no_gpu()
-	var util := _in_range(whole_number(fields[0].strip_edges()), PERCENT_LAST)
-	var used := _in_range(whole_number(fields[1].strip_edges()), VRAM_MIB_LAST)
-	var total := _in_range(whole_number(fields[2].strip_edges()), VRAM_MIB_LAST)
-	var temp := _in_range(whole_number(fields[3].strip_edges()), TEMP_C_LAST)
-	if util < 0 and total < 0:
-		return _no_gpu()
-	return {
-		"available": true,
-		"source": "nvidia-smi",
-		"util_percent": util,
-		"vram_used_mib": used,
-		"vram_total_mib": total,
-		"temp_c": temp,
-	}
+	var best := _no_gpu()
+	for line in lines:
+		var fields := line.split(",")
+		if fields.size() != NVIDIA_SMI_FIELDS:
+			continue
+		var util := _in_range(whole_number(fields[0].strip_edges()), PERCENT_LAST)
+		var used := _in_range(whole_number(fields[1].strip_edges()), VRAM_MIB_LAST)
+		var total := _in_range(whole_number(fields[2].strip_edges()), VRAM_MIB_LAST)
+		var temp := _in_range(whole_number(fields[3].strip_edges()), TEMP_C_LAST)
+		if util < 0 and total < 0:
+			continue
+		var candidate := {
+			"available": true,
+			"source": "nvidia-smi",
+			"util_percent": util,
+			"vram_used_mib": used,
+			"vram_total_mib": total,
+			"temp_c": temp,
+		}
+		if _prefer_gpu(candidate, best):
+			best = candidate
+	return best
 
 
 func _search_dirs() -> PackedStringArray:

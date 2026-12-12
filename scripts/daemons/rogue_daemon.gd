@@ -53,6 +53,9 @@ const STEP_AT := 0.24
 const SWING_S := 0.16
 const STEP_H := 0.2
 const LEAD_S := 0.12
+## Frame-rate-independent velocity smoothing rate (1/s) and max step lead radius (m) to keep IK inside leg reach at >60Hz.
+const VEL_ALPHA := 8.0
+const MAX_LEAD_M := 0.42
 ## The threat display: once every DISPLAY_EVERY seconds (and at a hit), DISPLAY_S long; how far
 ## the front pitches up (radians) about the pivot, how much the body lifts (it rears tall), how far
 ## it lunges.
@@ -131,6 +134,7 @@ var _from := PackedVector3Array()
 var _to := PackedVector3Array()
 var _lift_at := PackedFloat32Array()
 var _home_last := PackedVector3Array()
+var _home_vel := PackedVector3Array()
 var _steps := PackedInt32Array()
 var _feet_ready := false
 var _fidget_n := -1
@@ -157,7 +161,7 @@ func _build() -> void:
 	glyph_size = 0.13
 	glyph_turns = 0.05
 	reach = AABB(Vector3(-2.4, -1.0, -2.6), Vector3(4.8, 3.8, 5.2))
-	tag_height = 2.75
+	tag_height = 3.30
 	budget_triangles = 4200
 	budget_draw_calls = 16
 	size_low = 0.88
@@ -223,6 +227,7 @@ func _build() -> void:
 		_to.append(Vector3.ZERO)
 		_lift_at.append(-1.0)
 		_home_last.append(Vector3.ZERO)
+		_home_vel.append(Vector3.ZERO)
 		_steps.append(0)
 
 
@@ -355,15 +360,20 @@ func _pose_legs(t: float, delta: float, xf: Transform3D, turn: Basis, centre: Ve
 			var h: Vector2 = HOMES[i]
 			_foot[i] = ground + turn * Vector3(h.x * _spread, 0.0, h.y * _spread)
 			_home_last[i] = _foot[i]
+			_home_vel[i] = Vector3.ZERO
 			_lift_at[i] = -1.0
 		_feet_ready = true
 	var fidget := int(floor(t / FIDGET_EVERY))
 	var fidget_leg := int(dice(fidget, 5) * LEGS) if fidget != _fidget_n else -1
 	_fidget_n = fidget
+	var decay := exp(-VEL_ALPHA * delta) if delta > 0.0 else 1.0
 	for i in LEGS:
 		var h: Vector2 = HOMES[i]
 		var home := ground + turn * Vector3(h.x * _spread, 0.0, h.y * _spread)
-		var moving := (home - _home_last[i]) / delta if delta > 0.0 else Vector3.ZERO
+		var step_home := home - _home_last[i]
+		if delta > 0.0:
+			_home_vel[i] = _home_vel[i] * decay + step_home * VEL_ALPHA
+		var moving := _home_vel[i]
 		_home_last[i] = home
 		var lifted := i < 2 and rear > 0.25
 		if _lift_at[i] >= 0.0:
@@ -377,7 +387,7 @@ func _pose_legs(t: float, delta: float, xf: Transform3D, turn: Basis, centre: Ve
 			var free := not _swinging(1 - group)
 			if (off > _step_at and (free or off > _step_at * 2.2)) or (i == fidget_leg and free):
 				_from[i] = _foot[i]
-				var land := home + moving * LEAD_S
+				var land := home + (moving * LEAD_S).limit_length(MAX_LEAD_M)
 				if i == fidget_leg and off <= _step_at:
 					land += turn * Vector3(0.12 * (dice(fidget, 6) - 0.5), 0.0, 0.12 * (dice(fidget, 7) - 0.5))
 				land.y = GROUND_Y

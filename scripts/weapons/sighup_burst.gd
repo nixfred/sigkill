@@ -171,11 +171,16 @@ func _ready() -> void:
 	_hiss.stream = _sound()
 	_hiss.volume_db = -2.0
 	_hiss.unit_size = 9.0
-	_hiss.bus = SettingsApply.EFFECTS
+	_hiss.bus = SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
 	add_child(_hiss)
 	var fx := ParticleFx.of(self)
 	if fx != null:
 		fx.follow(_look.device(), light_color)
+
+
+func _exit_tree() -> void:
+	if _hiss != null and is_instance_valid(_hiss):
+		_hiss.stop()
 
 
 ## Its sound made now (the arena does this as it loads, so the first throw does not wait on it).
@@ -292,6 +297,7 @@ func _go_off(at: Vector3) -> void:
 	center = at
 	phase = Phase.WAVE
 	wave_age = 0.0
+	_hiss.global_position = center
 	_hiss.play()
 	_look.burst(at)
 	went_off.emit(at)
@@ -336,7 +342,10 @@ func _sweep() -> void:
 			continue
 		_passed[piece] = true
 		if piece is BlackIce:
-			_refuse(piece)
+			if _in_sight(at, space):
+				_refuse(piece)
+			else:
+				spared += 1
 			continue
 		if piece is IceBarrier or piece.broken or not authoritative:
 			continue  # a wall is not touched (C32); ICE on a joiner is the host's word

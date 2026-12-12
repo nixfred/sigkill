@@ -206,6 +206,7 @@ waves = [{
 "kind": "shell",
 "on": "start",
 "only": ["sigkill_rail"],
+"only_on": "begin:nine",
 "reaps": "any",
 "shed_every": 6.0,
 "shed_standing": 3,

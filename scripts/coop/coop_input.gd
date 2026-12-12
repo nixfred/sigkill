@@ -43,14 +43,14 @@ const P2_EVENTS := {
 	&"p2_look_up": [["key", KEY_KP_DIVIDE], ["axis", JOY_AXIS_RIGHT_Y, -1.0]],
 	&"p2_look_down": [["key", KEY_KP_MULTIPLY], ["axis", JOY_AXIS_RIGHT_Y, 1.0]],
 	&"p2_jump": [["key", KEY_KP_ENTER], ["button", JOY_BUTTON_A]],
-	&"p2_slide": [["button", JOY_BUTTON_B]],
-	&"p2_crouch": [["button", JOY_BUTTON_LEFT_STICK]],
+	&"p2_slide": [["key", KEY_BRACKETRIGHT], ["button", JOY_BUTTON_B]],
+	&"p2_crouch": [["key", KEY_BACKSLASH], ["button", JOY_BUTTON_LEFT_STICK]],
 	&"p2_fire": [["key", KEY_KP_0], ["axis", JOY_AXIS_TRIGGER_RIGHT, 1.0]],
 	&"p2_aim": [["key", KEY_KP_3], ["axis", JOY_AXIS_TRIGGER_LEFT, 1.0]],
 	&"p2_reload": [["key", KEY_KP_2], ["button", JOY_BUTTON_X]],
 	&"p2_weapon_next": [["key", KEY_KP_1], ["button", JOY_BUTTON_Y]],
-	&"p2_weapon_prev": [["button", JOY_BUTTON_DPAD_LEFT]],
-	&"p2_throw_bomb": [["button", JOY_BUTTON_DPAD_UP]],
+	&"p2_weapon_prev": [["key", KEY_BRACKETLEFT], ["button", JOY_BUTTON_DPAD_LEFT]],
+	&"p2_throw_bomb": [["key", KEY_APOSTROPHE], ["button", JOY_BUTTON_DPAD_UP]],
 	&"coop_grow_2": [["key", KEY_KP_ADD], ["button", JOY_BUTTON_RIGHT_SHOULDER]],
 	&"coop_shrink_2": [["key", KEY_KP_SUBTRACT], ["button", JOY_BUTTON_LEFT_SHOULDER]],
 	&"coop_flip_2": [["key", KEY_KP_PERIOD], ["button", JOY_BUTTON_BACK]],
@@ -64,6 +64,7 @@ const P1_EVENTS := {
 ## How each is shown on a tile's help line: the keyboard's and the pad's.
 const P1_HELP := "=  grow   -  shrink   0  flip"
 const P2_HELP := "RB/KP+  grow   LB/KP-  shrink   BACK/KP.  flip"
+const P2_KEYPAD_HELP := "KP8456 move  KP79/* look  KP0 fire  KP3 aim  KP2 reload  KP1/[ wep  ]/\\ slide/crouch  ' bomb"
 
 
 ## Every action the mode adds, made with its events (once; again after remove()).

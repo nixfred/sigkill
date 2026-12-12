@@ -23,6 +23,8 @@ extends Node3D
 ## Cosmetic fiction: nothing is searched, matched or run.
 
 const WeaponDefScript = preload("res://scripts/weapons/weapon_def.gd")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 ## A daemon's middle, above its feet: where a lock looks at it and a dart flies to.
 const DUMMY_MIDDLE_M := 0.9
 const TARGET_GROUP := "targets"
@@ -59,10 +61,23 @@ var built_s := 0.0
 var drops := {}
 
 var _def: WeaponDefScript
+var _sfx: AudioStreamPlayer
+var _tick_stage := 0
+
+static var _sfx_streams := {}
 
 
 func _ready() -> void:
 	add_to_group(GROUP)
+	_sfx = AudioStreamPlayer.new()
+	_sfx.name = "LockSfx"
+	_sfx.bus = _effects_bus()
+	add_child(_sfx)
+
+
+func _exit_tree() -> void:
+	if _sfx != null and is_instance_valid(_sfx):
+		_sfx.stop()
 
 
 ## One physics step of `delta` seconds with `weapon` (grep) in hand: the eyes at `eye`, the
@@ -99,7 +114,13 @@ func step(delta: float, weapon: WeaponDefScript, eye: Vector3, forward: Vector3,
 		var target := locking
 		marks.append({"target": target, "id": int(target.get("player_id")) if target.get("player_id") != null else 0, "lost_s": 0.0})
 		_restart(null)
+		_play_sfx("grep_locked", -4.0, 1.0)
 		marked.emit(target)
+	else:
+		var stage := mini(int(progress() * 3.0) + 1, 3)
+		if stage > _tick_stage:
+			_tick_stage = stage
+			_play_sfx("grep_lock_tick", -8.0, 0.92 + 0.14 * float(stage - 1))
 
 
 ## How far the lock building now has come, from 0 to 1; 0 when none is building.
@@ -225,6 +246,40 @@ func _seen(target: Node3D, eye: Vector3, ahead: Vector3, cone: float) -> bool:
 func _restart(target: Node3D) -> void:
 	locking = target
 	built_s = 0.0
+	_tick_stage = 0
+
+
+func _play_sfx(method_name: String, db: float, pitch: float) -> void:
+	if _sfx == null or not is_instance_valid(_sfx) or not _sfx.is_inside_tree():
+		return
+	var stream := _sfx_stream(method_name)
+	if stream == null:
+		return
+	_sfx.stream = stream
+	_sfx.volume_db = db
+	_sfx.pitch_scale = pitch
+	_sfx.play()
+
+
+static func _effects_bus() -> StringName:
+	return SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+
+
+static func _sfx_stream(method_name: String) -> AudioStreamWAV:
+	if _sfx_streams.has(method_name):
+		return _sfx_streams[method_name]
+	var stream: AudioStreamWAV = null
+	var sfx_cls: Script = SfxSynth
+	for info in sfx_cls.get_script_method_list():
+		if info.get("name", "") == method_name:
+			var req: int = info.get("args", []).size() - info.get("default_args", []).size()
+			if req == 0:
+				var made: Variant = sfx_cls.call(method_name)
+				if made is AudioStreamWAV:
+					stream = made
+			break
+	_sfx_streams[method_name] = stream
+	return stream
 
 
 func _drop(m: Dictionary, why: String) -> void:

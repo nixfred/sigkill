@@ -40,6 +40,8 @@ const DOWN_S := 2.5
 ## Its drone heard this near (its approach is heard as well as seen).
 const DRONE_UNIT_M := 6.0
 const DRONE_DB := -6.0
+## Brief non-lethal recoil grace right after a seal cracks, so a close-range combo never trades flatlines.
+const REEL_GRACE_S := 0.65
 ## How much of it the frost covers at its full slow (C29), and its tag then.
 const SLOW_FROST := 0.6
 const SLOW_LINE := "chmod: Operation not permitted\nslowed -%d%%"
@@ -59,6 +61,7 @@ var cracks := 0
 var flatlines := 0
 
 var _seen_flashes := 0
+var _reel_grace := 0.0
 ## chmod 000's slow on it (C29): the share of its pace the beam takes now (0 to black_slow), how long it
 ## holds before it wears off, the beam's seconds on it in all, and the frost it shows for it (never
 ## frozen).
@@ -85,13 +88,14 @@ func _ready() -> void:
 	_shape(hull, Vector3(0.0, tuning.height_m * 0.5, 0.0))
 	brain = BlackIceBrain.new(self, art, tuning)
 	brain.take_home()
+	var fx_bus := SettingsApply.bus_or_master(SettingsApply.EFFECTS)
 	_arrive = AudioStreamPlayer.new()
 	_arrive.stream = sound("arrive", tuning.tell_s)
-	_arrive.bus = SettingsApply.EFFECTS
+	_arrive.bus = fx_bus
 	add_child(_arrive)
 	_drone = AudioStreamPlayer3D.new()
 	_drone.stream = sound("drone")
-	_drone.bus = SettingsApply.EFFECTS
+	_drone.bus = fx_bus
 	_drone.unit_size = DRONE_UNIT_M
 	_drone.volume_db = DRONE_DB
 	_drone.position = Vector3(0.0, 1.6, 0.0)
@@ -99,7 +103,7 @@ func _ready() -> void:
 	for word in ["crack", "break", "mend", "withdraw"]:
 		var p := AudioStreamPlayer3D.new()
 		p.stream = sound(word)
-		p.bus = SettingsApply.EFFECTS
+		p.bus = fx_bus
 		p.unit_size = 10.0
 		p.position = Vector3(0.0, 2.0, 0.0)
 		add_child(p)
@@ -107,6 +111,16 @@ func _ready() -> void:
 	if phase == Phase.ARRIVE:
 		_arrive.play()
 	_show()
+
+
+func _exit_tree() -> void:
+	if _arrive != null:
+		_arrive.stop()
+	if _drone != null:
+		_drone.stop()
+	for p in _sounds.values():
+		if p != null:
+			p.stop()
 
 
 func _prepare(a) -> void:  # untyped: Black ICE's own art script
@@ -131,9 +145,9 @@ func present_now() -> bool:
 	return phase == Phase.ARRIVE or phase == Phase.OUT
 
 
-## True while its touch flatlines: out, never in its tell.
+## True while its touch flatlines: out, never in its tell or brief seal-crack reel grace.
 func touching() -> bool:
-	return phase == Phase.OUT and not broken
+	return phase == Phase.OUT and not broken and _reel_grace <= 0.0
 
 
 ## How dark it makes the arena now, 0 (not at all) to 1 (its lights_low): falling over its arrival's
@@ -179,6 +193,7 @@ func finished() -> bool:
 ## off, its brain hunting.
 func step(delta: float, d) -> void:
 	phase_t += delta
+	_reel_grace = maxf(_reel_grace - delta, 0.0)
 	_wear_slow(delta)
 	match phase:
 		Phase.ARRIVE:
@@ -207,6 +222,15 @@ func withdraw_now() -> void:
 		shape.set_deferred("disabled", true)
 	_enter(Phase.GONE)
 	_play("withdraw")
+
+
+## Stands down (M7 ending or mission stop): withdraws cleanly out of the floor, stops its touch
+## and drone at once, lets the blackout lift, and credits nobody.
+func stand_down() -> void:
+	if phase != Phase.ARRIVE and phase != Phase.OUT:
+		return
+	credited = false
+	withdraw_now()
 
 
 func _enter(next: Phase) -> void:
@@ -243,10 +267,10 @@ func _land(_damage: float, point: Vector3, direction: Vector3, source: String, s
 ## chmod 000's beam on it for `seconds` (C29): never a freeze ("Operation not permitted"), only a slow,
 ## up to the freeze tuning's black_slow while the beam holds; nothing taken, nothing flashed, no seal and no
 ## touch changed. Always false: it never freezes. Deciding only, and only while it is out.
-func chill(seconds: float, _point: Vector3 = Vector3.INF, _direction: Vector3 = Vector3.ZERO, _source: String = "") -> bool:
+func chill(seconds: float, _point: Vector3 = Vector3.INF, _direction: Vector3 = Vector3.ZERO, _source: String = "", freeze_tuning: FreezeTuning = null) -> bool:
 	if broken or phase != Phase.OUT or director == null or not director.decides() or not is_finite(seconds) or seconds <= 0.0:
 		return false
-	var ft := Frost.shared()
+	var ft: FreezeTuning = freeze_tuning if freeze_tuning != null else Frost.shared()
 	slow = minf(slow + seconds * ft.black_slow / ft.black_slow_in_s, ft.black_slow)
 	_slow_hold = ft.chill_hold_s
 	beamed_s += seconds
@@ -306,6 +330,7 @@ func _crack(point: Vector3, direction: Vector3) -> void:
 		_play("break")
 		return
 	art.flash()
+	_reel_grace = REEL_GRACE_S
 	var from := point - direction * 3.0 if point.is_finite() and direction.is_finite() else global_position - global_transform.basis.z
 	brain.reel(from, director.daemons)
 
@@ -359,6 +384,8 @@ func take_word(next: int, seconds: float, seals_now: int, at: Vector3, yaw: floa
 	if seals_now < seals_left and seals_now > 0:
 		_play("crack")
 		art.flash()
+	elif seals_now > seals_left:
+		_play("mend")
 	seals_left = clampi(seals_now, 0, tuning.seals)
 	_health = float(seals_left)
 	if flashed > _seen_flashes:

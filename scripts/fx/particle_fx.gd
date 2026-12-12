@@ -81,6 +81,13 @@ const STREAK_SIZE := Vector2(0.014, 0.12)
 const EMBER_SIZE := 0.035
 const CUBE_SIZE := 0.045
 const FULL_TURN := 360.0
+## Base velocity for PING and base radius for FROST on their shared ProcessMaterials; individual
+## bursts scale via their own emitter's lifetime/speed_scale or transform so concurrent bursts never
+## clobber each other or mutate shared materials.
+const PING_BASE_SPEED := 36.0
+const FROST_BASE_RADIUS := 0.6
+## Upper bound on cached per-colour draw materials so arbitrary custom tints never grow without bound.
+const DRAWS_CAP := 48
 
 ## The particle level: its share and trails, set by the arena from the settings.
 static var level := "high"
@@ -115,7 +122,7 @@ func _ready() -> void:
 	for pair in Palette.SKINS.values():
 		_draw_material(pair[0])
 		_draw_material(pair[1])
-	for color in [Palette.HOSTILE_AMBER, Palette.HOSTILE_RED, Palette.FLASH, Palette.MINT, Palette.TEAL, Palette.PIPE_HI, Palette.DEV_NULL_HI, Palette.SIGHUP_HI]:
+	for color in [Palette.HOSTILE_AMBER, Palette.HOSTILE_RED, Palette.CRIMSON, Palette.FLASH, Palette.MINT, Palette.TEAL, Palette.FROST, Palette.PIPE_HI, Palette.DEV_NULL_HI, Palette.SIGHUP_HI, Palette.GLITCH_SPLIT, Palette.BLACK_ICE, Palette.STEEL]:
 		_draw_material(color)
 	for kind in POOLS:
 		var spec: Array = POOLS[kind]
@@ -211,29 +218,23 @@ func blast(point: Vector3, color: Color, reach_m: float) -> void:
 
 
 ## A ping's ring (C28): a flat disc of streaks from `point` flying out level at the ring's own speed,
-## `radius_m` in `seconds`, so they ride its front, in `color`. The speed and the life are the one
-## ping weapon's: set on the pool when they change (the first ping), never per ping.
+## `radius_m` in `seconds`, so they ride its front, in `color`. Each claimed emitter sets its own
+## lifetime and speed_scale without mutating the shared ProcessMaterial or other active slots.
 func ping(point: Vector3, color: Color, radius_m: float, seconds: float) -> void:
 	var life := maxf(seconds, 0.05)
-	var speed := radius_m / life
-	var m := _process_material(Kind.PING)
-	if m.initial_velocity_min != speed or m.initial_velocity_max != speed:
-		m.initial_velocity_min = speed
-		m.initial_velocity_max = speed
-	for p in _pools[Kind.PING]:
-		if p.lifetime != life:
-			p.lifetime = life
-	_fire(Kind.PING, Transform3D(Basis.IDENTITY, point), color, 1.0)
+	var sim_life := maxf(radius_m / PING_BASE_SPEED, 0.02)
+	var p := _fire_slot(Kind.PING, Transform3D(Basis.IDENTITY, point), color, 1.0, sim_life, sim_life / life)
+	if p == null:
+		return
 
 
 ## Chips of frost off a body round `point` (C29), `radius_m` across, `share` of the pool's chips: all of
-## them as the freeze takes it, fewer as it thaws, all as a frozen daemon shatters.
+## them as the freeze takes it, fewer as it thaws, all as a frozen daemon shatters. Scales only the
+## claimed emitter transform so concurrent frost bursts of different sizes never clobber each other.
 func frost(point: Vector3, radius_m: float, share_of: float) -> void:
-	var m := _process_material(Kind.FROST)
 	var r := clampf(radius_m, 0.2, 2.5)
-	if m.emission_sphere_radius != r:
-		m.emission_sphere_radius = r
-	_fire(Kind.FROST, Transform3D(Basis.IDENTITY, point), Palette.FROST, share_of)
+	var s := clampf(r / FROST_BASE_RADIUS, 0.4, 2.2)
+	_fire(Kind.FROST, Transform3D(Basis.from_scale(Vector3.ONE * s), point), Palette.FROST, share_of)
 
 
 ## pipe |'s packets at a chain's link `point` (C30): a spill of data streaks flung on along `way`, the
@@ -265,7 +266,7 @@ func follow(target: Node3D, color: Color, heavy: bool = false) -> bool:
 		var p := _followers[i]
 		p.material_override = _draw_material(color)
 		p.global_position = target.global_position
-		p.emitting = true
+		p.emitting = target.is_visible_in_tree()
 		_follow[i] = target
 		_busy[i] = 1
 		_fired[Kind.HEAVY_TRAIL if heavy else Kind.TRAIL] += 1
@@ -325,6 +326,10 @@ func _release(i: int) -> void:
 
 
 func _fire(kind: Kind, xf: Transform3D, color: Color, more: float) -> void:
+	_fire_slot(kind, xf, color, more, -1.0, 1.0)
+
+
+func _fire_slot(kind: Kind, xf: Transform3D, color: Color, more: float, custom_life: float, speed_k: float) -> GPUParticles3D:
 	var pool: Array[GPUParticles3D] = _pools[kind]
 	var at: int = _next[kind]
 	_next[kind] = (at + 1) % pool.size()
@@ -332,8 +337,13 @@ func _fire(kind: Kind, xf: Transform3D, color: Color, more: float) -> void:
 	p.global_transform = xf
 	p.material_override = _draw_material(color)
 	p.amount_ratio = clampf(more, 0.05, 1.0)
+	if custom_life > 0.0 and not is_equal_approx(p.lifetime, custom_life):
+		p.lifetime = custom_life
+	if not is_equal_approx(p.speed_scale, speed_k):
+		p.speed_scale = speed_k
 	p.restart()
 	_fired[kind] += 1
+	return p
 
 
 # --- The muzzle bursts. ---
@@ -461,12 +471,12 @@ static func _process_material(kind: Kind) -> ParticleProcessMaterial:
 			m.scale_min = 0.8
 			m.scale_max = 1.6
 		Kind.PING:
-			# Level all round, every streak at the ring's speed (ping() sets it): a ring of light.
+			# Level all round at fixed PING_BASE_SPEED; ping() scales individual emitters via lifetime & speed_scale.
 			m.direction = Vector3.RIGHT
 			m.spread = 180.0
 			m.flatness = 1.0
-			m.initial_velocity_min = 30.0
-			m.initial_velocity_max = 30.0
+			m.initial_velocity_min = PING_BASE_SPEED
+			m.initial_velocity_max = PING_BASE_SPEED
 			m.gravity = Vector3.ZERO
 			m.lifetime_randomness = 0.0
 			m.scale_min = 1.2
@@ -474,7 +484,7 @@ static func _process_material(kind: Kind) -> ParticleProcessMaterial:
 		Kind.FROST:
 			# Chips of frost: off the whole body, tumbling, a little lift and then down.
 			m.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
-			m.emission_sphere_radius = 0.6
+			m.emission_sphere_radius = FROST_BASE_RADIUS
 			m.direction = Vector3.UP
 			m.spread = 120.0
 			m.initial_velocity_min = 0.4
@@ -506,15 +516,18 @@ static func _process_material(kind: Kind) -> ParticleProcessMaterial:
 			m.scale_min = 0.8
 			m.scale_max = 1.6
 		Kind.HOLE:
-			# Debris drawn in: thrown out from a shell round the core and pulled straight back into it, fast.
+			# Debris drawn in: emitted on a 2.6m shell and pulled smoothly into the event horizon without
+			# overshooting past center (max inward travel 5.6 * 0.45 = 2.52m <= 2.6m, zero ping-pong jitter).
 			m.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE_SURFACE
 			m.emission_sphere_radius = 2.6
 			m.direction = Vector3.UP
 			m.spread = 180.0
 			m.initial_velocity_min = 0.0
-			m.initial_velocity_max = 0.5
-			m.radial_velocity_min = -9.0
-			m.radial_velocity_max = -5.0
+			m.initial_velocity_max = 0.35
+			m.radial_velocity_min = -5.6
+			m.radial_velocity_max = -4.2
+			m.damping_min = 0.8
+			m.damping_max = 1.4
 			m.gravity = Vector3.ZERO
 			m.scale_min = 1.0
 			m.scale_max = 2.2
@@ -589,6 +602,8 @@ static func _muzzle_process(family: Family) -> ParticleProcessMaterial:
 static func _draw_material(color: Color) -> StandardMaterial3D:
 	if _draws.has(color):
 		return _draws[color]
+	if _draws.size() >= DRAWS_CAP:
+		return _nearest_draw_material(color)
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -599,6 +614,21 @@ static func _draw_material(color: Color) -> StandardMaterial3D:
 	m.albedo_color = Color(color.r * ENERGY, color.g * ENERGY, color.b * ENERGY, 1.0)
 	_draws[color] = m
 	return m
+
+
+static func _nearest_draw_material(color: Color) -> StandardMaterial3D:
+	var best: StandardMaterial3D = null
+	var best_d := INF
+	for key in _draws:
+		var c: Color = key
+		var dr := c.r - color.r
+		var dg := c.g - color.g
+		var db := c.b - color.b
+		var d := dr * dr + dg * dg + db * db
+		if d < best_d:
+			best_d = d
+			best = _draws[key]
+	return best
 
 
 ## Every particle material made so far: the process materials and the draw materials, for the checks.

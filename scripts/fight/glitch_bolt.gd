@@ -100,7 +100,8 @@ func launch(director: Node, owner_brain: DaemonBrain, from: Vector3, dir: Vector
 	deciding = decide
 	target = at_player
 	held_word = false
-	velocity = dir.normalized() * speed
+	var aim := dir.normalized() if dir.length_squared() > 0.000001 else Vector3.FORWARD
+	velocity = aim * speed
 	radius = radius_m
 	life_left = life_s
 	ended = ""
@@ -108,7 +109,7 @@ func launch(director: Node, owner_brain: DaemonBrain, from: Vector3, dir: Vector
 	lash_scale = 0.0
 	_age = 0.0
 	global_position = from
-	look_at_from_position(from, from + velocity, Vector3.UP if absf(dir.normalized().y) < 0.99 else Vector3.RIGHT)
+	look_at_from_position(from, from + aim, Vector3.UP if absf(aim.y) < 0.99 else Vector3.RIGHT)
 	live = true
 	visible = true
 	set_physics_process(true)
@@ -157,26 +158,28 @@ func _physics_process(delta: float) -> void:
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	var reach := from.distance_to(hit["position"]) if not hit.is_empty() else INF
 	# Then the players' bodies, a body's radius plus its own round each one's middle.
-	var bodies: Dictionary = _director.bodies() if _director != null else {}
-	var nearest := 0
-	var nearest_at := INF
-	for id in bodies:
-		var along := clampf((bodies[id] - from).dot(way), 0.0, step.length())
-		if along >= reach:
-			continue
-		var closest: Vector3 = from + way * along
-		# Within reach of the body, and nothing of the level between the bolt and it: never round
-		# a corner of cover (Codex review).
-		if closest.distance_to(bodies[id]) <= radius + DaemonDirector.BODY_RADIUS_M and along < nearest_at and _director.clear(closest, bodies[id]):
-			nearest = id
-			nearest_at = along
-	if nearest != 0:
-		global_position = from + way * nearest_at
-		met = nearest
-		if deciding:
-			_director.bolt_met(brain, nearest, way)
-		_end("player")
-		return
+	# Confused SIGHUP lash bolts only lash other daemons and never harm players.
+	if lash_scale <= 0.0:
+		var bodies: Dictionary = _director.bodies() if _director != null else {}
+		var nearest := 0
+		var nearest_at := INF
+		for id in bodies:
+			var along := clampf((bodies[id] - from).dot(way), 0.0, step.length())
+			if along >= reach:
+				continue
+			var closest: Vector3 = from + way * along
+			# Within reach of the body, and nothing of the level between the bolt and it: never round
+			# a corner of cover (Codex review).
+			if closest.distance_to(bodies[id]) <= radius + DaemonDirector.BODY_RADIUS_M and along < nearest_at and _director.clear(closest, bodies[id]):
+				nearest = id
+				nearest_at = along
+		if nearest != 0:
+			global_position = from + way * nearest_at
+			met = nearest
+			if deciding:
+				_director.bolt_met(brain, nearest, way)
+			_end("player")
+			return
 	if not hit.is_empty():
 		global_position = hit["position"]
 		var collider = hit["collider"]
@@ -220,6 +223,8 @@ func _end(why: String) -> void:
 ## host's word on this bolt (Codex review).
 func _held() -> bool:
 	if deciding:
+		if target == 0 and lash_scale > 0.0 and _director.has_method("any_frozen"):
+			return _director.any_frozen()
 		return _director.frozen(target)
 	return held_word
 

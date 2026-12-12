@@ -188,6 +188,8 @@ static func apply_binds(binds: Dictionary) -> void:
 			InputMap.action_add_event(action, event)
 		for extra in _extras[action]:
 			InputMap.action_add_event(action, extra)
+	if CoopInput.made():
+		withdraw_pad()
 
 
 ## Why `event` can't become a bind, in a few words, or "" when it can: Ctrl+Alt is refused

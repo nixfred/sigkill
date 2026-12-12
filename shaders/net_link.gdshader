@@ -37,8 +37,8 @@ float hash1(float n) {
 
 void fragment() {
 	float x = UV.x;
-	float facing = abs(dot(NORMAL, VIEW));
-	float core = pow(facing, 1.6);
+	float facing = clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
+	float core = pow(max(facing, 0.0), 1.6);
 	float t = TIME;
 	vec3 col = tint.rgb;
 	if (tear_at >= 0.0 && abs(x - tear_at) < tear_open) {

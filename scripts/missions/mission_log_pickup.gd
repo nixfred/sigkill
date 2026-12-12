@@ -36,6 +36,7 @@ var _light: OmniLight3D
 var _age := 0.0
 var _taken_age := 0.0
 var _materials: Array[StandardMaterial3D] = []
+var _base_alphas := PackedFloat32Array()
 
 
 func _ready() -> void:
@@ -100,8 +101,8 @@ func _process(delta: float) -> void:
 		_slab.scale = Vector3(1.0 + 0.6 * t, maxf(1.0 - t, 0.02), 1.0)
 		_column.scale = Vector3(1.0 + 3.0 * t, 1.0, 1.0 + 3.0 * t)
 		_light.light_energy = 2.4 * (1.0 - t)
-		for m in _materials:
-			m.albedo_color.a *= 1.0 - t * 0.5
+		for i in _materials.size():
+			_materials[i].albedo_color.a = _base_alphas[i] * (1.0 - t)
 		if _taken_age >= TAKE_S:
 			queue_free()
 		return
@@ -164,4 +165,5 @@ func _material(color: Color, alpha: float, glow: bool) -> StandardMaterial3D:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_materials.append(m)
+	_base_alphas.append(alpha)
 	return m

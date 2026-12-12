@@ -52,7 +52,7 @@ func _ready() -> void:
 	_hum = AudioStreamPlayer.new()
 	_hum.name = "Hum"
 	_hum.stream = Sfx.arena_hum()  # about 30 ms, once an arena
-	_hum.bus = SettingsApply.MUSIC
+	_hum.bus = SettingsApply.bus_or_master(SettingsApply.MUSIC)
 	_hum.volume_db = HUM_DB
 	add_child(_hum)
 	_hum.play()
@@ -66,6 +66,8 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if _hum != null:
+		_hum.stop()
 	_apply(1.0)  # the next arena starts lit
 
 
@@ -118,6 +120,11 @@ func _apply(next: float) -> void:
 		return
 	if _lights.is_empty():
 		_find_lights()
+	if _applied == 1.0 and next < 1.0 and _env != null:
+		# Re-snapshot current un-dimmed environment baseline so post-register shifts (M4/M6/M7) are never clobbered.
+		_env_base["ambient"] = float(_env.get_meta(&"blackout_ambient", _env.ambient_light_energy))
+		_env_base["sky"] = float(_env.get_meta(&"blackout_sky", _env.background_energy_multiplier))
+		_env_base["fog"] = float(_env.get_meta(&"blackout_fog", _env.fog_light_energy))
 	level = next
 	_applied = next
 	RenderingServer.global_shader_parameter_set(SHADER_LEVEL, next)
@@ -126,9 +133,12 @@ func _apply(next: float) -> void:
 		if is_instance_valid(light):
 			light.light_energy = float(light.get_meta(BASE, light.light_energy)) * next
 	if _env != null and not _env_base.is_empty():
-		_env.ambient_light_energy = _env_base["ambient"] * next
-		_env.background_energy_multiplier = _env_base["sky"] * next
-		_env.fog_light_energy = _env_base["fog"] * next
+		var amb := float(_env.get_meta(&"blackout_ambient", _env_base["ambient"]))
+		var sky := float(_env.get_meta(&"blackout_sky", _env_base["sky"]))
+		var fog := float(_env.get_meta(&"blackout_fog", _env_base["fog"]))
+		_env.ambient_light_energy = amb * next
+		_env.background_energy_multiplier = sky * next
+		_env.fog_light_energy = fog * next
 
 
 ## True while the hum plays (it stops for nothing: Black ICE only turns it down).

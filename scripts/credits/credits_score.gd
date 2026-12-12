@@ -207,7 +207,7 @@ func _kill() -> void:
 	_riff(slam, SLAM_RIFF, 1.0)
 	_drums(slam, 2, 1.0)
 	var end := slam + 2.0 * BAR_S
-	var ring := (KILL_S - end - 0.2) / STEP_S
+	var ring := (KILL_S - end - 0.55) / STEP_S
 	_guitar(end, ring, 40, true, 1.0)
 	_kick(end, 1.0, false)
 	_crash(end, 0.8)

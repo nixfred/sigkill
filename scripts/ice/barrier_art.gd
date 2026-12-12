@@ -54,12 +54,16 @@ var _rest: Array[int] = []
 var _damage := 0.0
 var _dirty := true
 var _falling := 0
+var _pulse := 0.0
 
 ## A pane breaks out of the lattice over this long, sliding this far out of its face.
 const FALL_S := 0.35
 const FALL_OUT_M := 0.3
 ## A pane's crack spreads across it over this share of the wall's damage once it has started.
 const CRACK_SPAN := 0.45
+## A hit or /dev/null flicker pulses the crystal seams and lock briefly without blooming the whole wall.
+const FLASH_PULSE_S := 0.14
+const FLASH_HIT := 0.72
 
 
 func _build() -> void:
@@ -211,11 +215,12 @@ func _light(id: int, xf: Transform3D) -> void:
 
 # --- What the wall tells it. ---
 
-## A wall never flashes whole at a hit: lit at once, its many seams would bloom into a white sheet
-## under sustained fire. Its feedback is the spray of shards where the shot struck (react()) and its
-## cracks deepening (set_damage()).
+## A hit or /dev/null flicker pulses the crystal seams, rim and lock briefly without blooming the
+## faces into a white sheet (the crystal shader restricts hit emission to seams and rim).
 func flash() -> void:
-	pass
+	_hit = maxf(_hit, FLASH_HIT)
+	_pulse = 1.0
+	_send(true)
 
 
 ## The wall's damage now, 0 whole to 1 broken: its cracks and falling panes follow.
@@ -251,37 +256,43 @@ func deepest_crack() -> float:
 	return most
 
 
-func _pose(_t: float, _delta: float) -> void:
-	if not _dirty and _falling == 0:
+func _pose(_t: float, delta: float) -> void:
+	var pulsing := _pulse > 0.0
+	if not _dirty and _falling == 0 and not pulsing:
 		return
-	_dirty = false
-	_falling = 0
 	var f := _damage
-	for i in _panes.size():
-		var id := _panes[i]
-		crack(id, maxf(_pane_chip[i], clampf((f - _pane_start[i]) / CRACK_SPAN, 0.0, 1.0)))
-		if f >= _pane_fall[i] and _pane_fell[i] < 0.0:
-			_pane_fell[i] = clock()
-		if _pane_fell[i] < 0.0:
-			put(id, _pane_xf[i])
-			continue
-		var u := clampf(since(_pane_fell[i]) / FALL_S, 0.0, 1.0)
-		if u < 1.0:
-			_falling += 1
-		present(id, 1.0 - u)
-		if u >= 1.0:
-			conceal(id)
-			continue
-		var xf := _pane_xf[i]
-		put(id, Transform3D(xf.basis.rotated(Vector3.RIGHT, u * 0.6), xf.origin + _pane_out[i] * FALL_OUT_M * u + Vector3.DOWN * 0.6 * u * u))
-	for i in _bars.size():
-		crack(_bars[i], clampf((f - 0.3) * 1.3, 0.0, 1.0))
-		put(_bars[i], _bar_xf[i])
-	for i in _rest.size():
-		if _rest[i] == _backing:
-			crack(_backing, clampf(f * 1.1, 0.0, 1.0))
-		put(_rest[i], _rest_xf[i])
-	for i in _lights.size():
-		put(_lights[i], _lights_xf[i])
-	# The lock burns brighter the nearer the wall is to breaking.
-	brighten(_heart, 1.0 + 1.6 * f)
+	if _dirty or _falling > 0:
+		_dirty = false
+		_falling = 0
+		for i in _panes.size():
+			var id := _panes[i]
+			crack(id, maxf(_pane_chip[i], clampf((f - _pane_start[i]) / CRACK_SPAN, 0.0, 1.0)))
+			if f >= _pane_fall[i] and _pane_fell[i] < 0.0:
+				_pane_fell[i] = clock()
+			if _pane_fell[i] < 0.0:
+				put(id, _pane_xf[i])
+				continue
+			var u := clampf(since(_pane_fell[i]) / FALL_S, 0.0, 1.0)
+			if u < 1.0:
+				_falling += 1
+			present(id, 1.0 - u)
+			if u >= 1.0:
+				conceal(id)
+				continue
+			var xf := _pane_xf[i]
+			put(id, Transform3D(xf.basis.rotated(Vector3.RIGHT, u * 0.6), xf.origin + _pane_out[i] * FALL_OUT_M * u + Vector3.DOWN * 0.6 * u * u))
+		for i in _bars.size():
+			crack(_bars[i], clampf((f - 0.3) * 1.3, 0.0, 1.0))
+			put(_bars[i], _bar_xf[i])
+		for i in _rest.size():
+			if _rest[i] == _backing:
+				crack(_backing, clampf(f * 1.1, 0.0, 1.0))
+			put(_rest[i], _rest_xf[i])
+		for i in _lights.size():
+			put(_lights[i], _lights_xf[i])
+	if pulsing:
+		_pulse = maxf(_pulse - delta / FLASH_PULSE_S, 0.0)
+	# The lock burns brighter the nearer the wall is to breaking, and flares crisply on hit/flicker.
+	brighten(_heart, 1.0 + 1.6 * f + 1.8 * _pulse)
+	for ring in _rings:
+		brighten(ring, Palette.DAEMON_SEAM_GLOW + 1.6 * _pulse)

@@ -27,6 +27,8 @@ signal finished(landed: int)
 
 const WeaponDefScript = preload("res://scripts/weapons/weapon_def.gd")
 const Palette = preload("res://scripts/palette.gd")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 ## Every slug node is in this group, every blast ring in the next: the tests count them.
 const GROUP := &"rm_slug"
 const RING_GROUP := &"rm_ring"
@@ -99,6 +101,8 @@ var _holding := false
 var _wait_left := 0.0
 var _done := false
 
+static var _sfx_streams := {}
+
 
 ## A shot of `weapon` under `root_node` (the arena) from `origin` along `shot_aim` (world space),
 ## `root_on` whether its shooter is root. `deciding`: detonates and judges.
@@ -142,12 +146,14 @@ func fire(origin: Vector3) -> void:
 	_head = MeshInstance3D.new()
 	_head.mesh = head_mesh
 	_head.material_override = Palette.glow(def.skin_body(), HEAD_ENERGY)
+	_head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_head)
 	var trail_mesh := BoxMesh.new()
 	trail_mesh.size = Vector3(def.slug_radius_m * TRAIL_THICKNESS, def.slug_radius_m * TRAIL_THICKNESS, 1.0)
 	_trail = MeshInstance3D.new()
 	_trail.mesh = trail_mesh
 	_trail.material_override = Palette.glow(def.skin_beam(), TRAIL_ENERGY)
+	_trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_trail)
 	_place()
 	# Embers shed behind it in flight (A4), from the arena's particle pool when it has one free.
@@ -299,8 +305,39 @@ func _ring(place: Vector3) -> void:
 	get_parent().add_child(ring)
 	ring.global_position = place
 	ring.scale = Vector3.ONE * RING_START
+	var blast_stream := _sfx_stream("rm_rf_blast")
+	if blast_stream != null:
+		var p := AudioStreamPlayer3D.new()
+		p.stream = blast_stream
+		p.bus = _effects_bus()
+		p.unit_size = 14.0
+		p.volume_db = 0.0
+		ring.add_child(p)
+		ring.tree_exiting.connect(p.stop)
+		p.play()
 	var tween := ring.create_tween()
 	tween.set_parallel(true)
 	tween.tween_property(ring, "scale", Vector3.ONE, def.blast_ring_s)
 	tween.tween_property(mat, "albedo_color:a", 0.0, def.blast_ring_s)
 	tween.chain().tween_callback(ring.queue_free)
+
+
+static func _effects_bus() -> StringName:
+	return SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+
+
+static func _sfx_stream(method_name: String) -> AudioStreamWAV:
+	if _sfx_streams.has(method_name):
+		return _sfx_streams[method_name]
+	var stream: AudioStreamWAV = null
+	var sfx_cls: Script = SfxSynth
+	for info in sfx_cls.get_script_method_list():
+		if info.get("name", "") == method_name:
+			var req: int = info.get("args", []).size() - info.get("default_args", []).size()
+			if req == 0:
+				var made: Variant = sfx_cls.call(method_name)
+				if made is AudioStreamWAV:
+					stream = made
+			break
+	_sfx_streams[method_name] = stream
+	return stream

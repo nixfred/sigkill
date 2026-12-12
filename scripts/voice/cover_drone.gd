@@ -16,6 +16,7 @@ extends Node3D
 ## front, its own small light, and over it a tag, "your AI  cover  9", counting down.
 
 const Palette = preload("res://scripts/palette.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 const VoiceSound = preload("res://scripts/voice/voice_sound.gd")
 
 const SOURCE := "cover"
@@ -61,9 +62,13 @@ var _tracer: MeshInstance3D
 var _tracer_mat: StandardMaterial3D
 var _tracer_t := 0.0
 var _flash_t := 0.0
+var _recoil := 0.0
+var _lock_mid_ticked := false
 var _burst: MeshInstance3D
 var _burst_mat: StandardMaterial3D
 var _sfx: AudioStreamPlayer3D
+var _sfx_pool: Array[AudioStreamPlayer3D] = []
+var _sfx_idx := 0
 ## Whether it left as it should (folded and flew off); freed any other way (the arena reloading under it), it starts the
 ## recharge as it goes, so a reload never hands a fresh drone straight back (P1).
 var _left_sent := false
@@ -110,8 +115,13 @@ func _enter(next: String) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	_t += delta
-	_phase_t += delta
+	var step: float = delta
+	if player != null and is_instance_valid(player):
+		var stop = player.get("sigstop")
+		if stop != null and is_instance_valid(stop) and stop.has_method("player_step"):
+			step = float(stop.player_step(delta))
+	_t += step
+	_phase_t += step
 	if player == null or not is_instance_valid(player):
 		if phase != "leave":
 			_enter("leave")
@@ -125,13 +135,13 @@ func _physics_process(delta: float) -> void:
 				_enter("cover")
 				_burst_at(_rig.global_position, 1.0)
 		"cover":
-			_step_cover(delta)
+			_step_cover(step)
 			if _phase_t >= COVER_S:
 				_enter("leave")
 		"leave":
 			var k := clampf(_phase_t / LEAVE_S, 0.0, 1.0)
 			scale = Vector3.ONE * maxf(1.0 - k * 0.7, 0.05)
-			global_position += Vector3.UP * delta * lerpf(2.0, 26.0, k * k)
+			global_position += Vector3.UP * step * lerpf(2.0, 26.0, k * k)
 			if k >= 1.0:
 				_left_sent = true
 				left.emit()
@@ -139,15 +149,15 @@ func _physics_process(delta: float) -> void:
 				return
 	if phase != "leave" and player != null and is_instance_valid(player):
 		var want := _station() + Vector3(0, sin(_t * 2.3) * 0.06, 0)
-		global_position = global_position.lerp(want, 1.0 - exp(-FOLLOW * delta))
-	_animate(delta)
+		global_position = global_position.lerp(want, 1.0 - exp(-FOLLOW * step))
+	_animate(step)
 
 
 func _step_cover(delta: float) -> void:
 	if _rest_t > 0.0:
 		_rest_t -= delta
 		return
-	if target() == null or not _ok(_target):
+	if target() == null or not _ok(_target) or not _clear(_target):
 		_drop_target()
 		_scan_t -= delta
 		if _scan_t <= 0.0:
@@ -155,13 +165,18 @@ func _step_cover(delta: float) -> void:
 			_target = _pick()
 			if _target != null:
 				_lock_t = 0.0
-				_play("lock")
+				_lock_mid_ticked = false
+				_play("lock", 0.95)
 		return
 	_lock_t += delta
+	if not _lock_mid_ticked and _lock_t >= LOCK_S * 0.55:
+		_lock_mid_ticked = true
+		_play("lock", 1.28)
 	if _lock_t >= LOCK_S:
-		_fire(_target)
+		if _clear(_target):
+			_fire(_target)
+			_rest_t = RECOVER_S
 		_drop_target()
-		_rest_t = RECOVER_S
 
 
 ## The daemon to cover the player from: alive, not sealed, not hidden, with a clear line from its lens, the nearest by a
@@ -204,16 +219,14 @@ func _clear(dummy: Node3D) -> bool:
 	if space == null:
 		return true
 	var to := _aim_of(dummy)
-	var query := PhysicsRayQueryParameters3D.create(global_position, to)
+	var query := PhysicsRayQueryParameters3D.create(global_position, to, 1 | 4)
 	if player is CollisionObject3D:
 		query.exclude = [(player as CollisionObject3D).get_rid()]
 	var hit := space.intersect_ray(query)
 	if hit.is_empty():
 		return true
 	var collider = hit.get("collider")
-	if collider == dummy or (collider is Node and dummy.is_ancestor_of(collider)):
-		return true
-	return (hit["position"] as Vector3).distance_to(to) < 0.8
+	return collider == dummy or (collider is Node and dummy.is_ancestor_of(collider))
 
 
 func _fire(dummy: Node3D) -> void:
@@ -226,6 +239,7 @@ func _fire(dummy: Node3D) -> void:
 	_tracer_t = 0.09
 	_place_beam(_tracer, from, to, 0.028)
 	_flash_t = 0.12
+	_recoil = 1.0
 	var fx := ParticleFx.of(self)
 	if fx != null:
 		fx.impact(to, (from - to).normalized(), false, Palette.TEAL)
@@ -237,6 +251,7 @@ func _fire(dummy: Node3D) -> void:
 func _drop_target() -> void:
 	_target = null
 	_lock_t = 0.0
+	_lock_mid_ticked = false
 	if _sight != null:
 		_sight.visible = false
 
@@ -246,7 +261,35 @@ func _station() -> Vector3:
 	var basis: Basis = player.global_transform.basis
 	var right := basis.x.normalized()
 	var ahead := -basis.z.normalized()
-	return eye + right * STATION.x + Vector3.UP * STATION.y + ahead * STATION.z
+	var right_want := eye + right * STATION.x + Vector3.UP * STATION.y + ahead * STATION.z
+	var space := get_world_3d().direct_space_state if is_inside_tree() else null
+	if space == null:
+		return right_want
+	var clamped_right := _clamp_station(space, eye, right_want)
+	if clamped_right.distance_to(right_want) <= 0.25:
+		return clamped_right
+	var left_want := eye - right * STATION.x + Vector3.UP * STATION.y + ahead * STATION.z
+	var clamped_left := _clamp_station(space, eye, left_want)
+	if eye.distance_to(clamped_left) > eye.distance_to(clamped_right) + 0.35:
+		return clamped_left
+	return clamped_right
+
+
+func _clamp_station(space: PhysicsDirectSpaceState3D, eye: Vector3, want: Vector3) -> Vector3:
+	var q := PhysicsRayQueryParameters3D.create(eye, want, 1)
+	if player is CollisionObject3D:
+		q.exclude = [(player as CollisionObject3D).get_rid()]
+	var hit := space.intersect_ray(q)
+	if hit.is_empty():
+		return want
+	var dir := (want - eye).normalized()
+	var hit_p: Vector3 = hit["position"]
+	var safe_dist := maxf(eye.distance_to(hit_p) - 0.35, 0.35)
+	var out := eye + dir * safe_dist
+	var n: Vector3 = hit.get("normal", Vector3.ZERO)
+	if n.length_squared() > 0.01:
+		out += n * 0.12
+	return out
 
 
 # --- The look. ---
@@ -272,13 +315,24 @@ func _animate(delta: float) -> void:
 	_tracer.visible = _tracer_t > 0.0
 	_tracer_mat.albedo_color = Color(Palette.MINT.lerp(Palette.FLASH, 0.6), _tracer_t / 0.09)
 	_flash_t = maxf(_flash_t - delta, 0.0)
+	_recoil = maxf(_recoil - delta * 8.0, 0.0)
+	_rig.position = _rig.basis.z * (_recoil * 0.14)
 	_light.light_energy = 0.8 + 4.0 * _flash_t / 0.12 + 1.0 * lock_k
 	var core_mat := _core.material_override as StandardMaterial3D
 	core_mat.emission_energy_multiplier = 1.8 + 2.5 * lock_k + 5.0 * _flash_t / 0.12
 	(_lens.material_override as StandardMaterial3D).emission_energy_multiplier = 1.5 + 5.0 * lock_k + 8.0 * _flash_t / 0.12
 	var left := ceili(left_s())
 	_tag.text = "your AI  cover  %d" % left if phase == "cover" else ("your AI  cover" if phase == "deploy" else "")
-	_tag.modulate.a = 1.0 if phase != "leave" else 0.0
+	var tag_alpha := 1.0 if phase != "leave" else 0.0
+	if tag_alpha > 0.0 and player != null and is_instance_valid(player):
+		var cam := player.get_node_or_null("Head/Camera") as Camera3D
+		if cam != null:
+			var to_drone := global_position - cam.global_position
+			if to_drone.length_squared() > 0.01:
+				var align := (-cam.global_transform.basis.z).dot(to_drone.normalized())
+				if align > 0.94:
+					tag_alpha *= lerpf(1.0, 0.2, clampf((align - 0.94) / 0.05, 0.0, 1.0))
+	_tag.modulate.a = tag_alpha
 	if _burst.visible:
 		var b: float = _burst.get_meta(&"t", 0.0) + delta
 		_burst.set_meta(&"t", b)
@@ -381,19 +435,42 @@ func _build() -> void:
 	_burst_mat = _beam_mat(Palette.MINT)
 	_burst = _mesh(self, _sphere(0.12, 10, 5), _burst_mat)
 	_burst.visible = false
-	_sfx = AudioStreamPlayer3D.new()
-	_sfx.name = "CoverSound"
-	_sfx.bus = &"Effects" if AudioServer.get_bus_index(&"Effects") >= 0 else &"Master"
-	_sfx.max_polyphony = 3
-	_sfx.unit_size = 6.0
-	add_child(_sfx)
+	SettingsApply.ensure_buses()
+	_sfx_pool.clear()
+	_sfx_idx = 0
+	var bus: StringName = SettingsApply.bus_or_master(SettingsApply.EFFECTS)
+	for k in 3:
+		var sp := AudioStreamPlayer3D.new()
+		sp.name = "CoverSound%d" % k
+		sp.bus = bus
+		sp.max_polyphony = 2
+		sp.unit_size = 6.0
+		add_child(sp)
+		_sfx_pool.append(sp)
+	_sfx = _sfx_pool[0]
 
 
-func _play(id: String) -> void:
-	if _sfx == null or DisplayServer.get_name() == "headless":
+func _play(id: String, pitch: float = 1.0) -> void:
+	if _sfx_pool.is_empty():
 		return
-	_sfx.stream = VoiceSound.of(id)
-	_sfx.play()
+	var pick: AudioStreamPlayer3D = null
+	for sp in _sfx_pool:
+		if is_instance_valid(sp) and sp.is_inside_tree() and not sp.playing:
+			pick = sp
+			break
+	if pick == null:
+		for k in _sfx_pool.size():
+			var idx := (_sfx_idx + k) % _sfx_pool.size()
+			var sp := _sfx_pool[idx]
+			if is_instance_valid(sp) and sp.is_inside_tree():
+				pick = sp
+				_sfx_idx = (idx + 1) % _sfx_pool.size()
+				break
+	if pick == null:
+		return
+	pick.pitch_scale = pitch
+	pick.stream = VoiceSound.of(id)
+	pick.play()
 
 
 static func _mesh(parent: Node, mesh: Mesh, mat: Material) -> MeshInstance3D:

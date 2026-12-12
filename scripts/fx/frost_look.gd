@@ -37,10 +37,11 @@ const BODY_RADIUS := 0.46
 const BODY_HEIGHT := 1.62
 
 static var _material: ShaderMaterial
+static var _body_capsule: CapsuleMesh
 
 var _ghosts: Array[GeometryInstance3D] = []
 ## An avatar's capsule crust (null on a daemon's art).
-var _shell: MeshInstance3D
+var _shell: MultiMeshInstance3D
 var _tag: Label3D
 var _frost: Frost
 var _base_y := 0.0
@@ -124,14 +125,24 @@ func _setup_art(art: DaemonArt, frost: Frost) -> void:
 func _setup_body(frost: Frost, feet: float) -> void:
 	name = NODE_NAME
 	_frost = frost
-	var shell := MeshInstance3D.new()
+	if _body_capsule == null:
+		_body_capsule = CapsuleMesh.new()
+		_body_capsule.radius = BODY_RADIUS
+		_body_capsule.height = BODY_HEIGHT
+		_body_capsule.radial_segments = 12
+		_body_capsule.rings = 4
+	# 1-instance MultiMesh with custom z = 1.0 (presence) so frost_crust.gdshader renders on remote
+	# player avatars instead of discarding INSTANCE_CUSTOM.z == 0, while sharing the instanced pipeline.
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_custom_data = true
+	mm.mesh = _body_capsule
+	mm.instance_count = 1
+	mm.set_instance_transform(0, Transform3D.IDENTITY)
+	mm.set_instance_custom_data(0, Color(0.0, 0.0, 1.0, 0.0))
+	var shell := MultiMeshInstance3D.new()
 	shell.name = "Crust"
-	var capsule := CapsuleMesh.new()
-	capsule.radius = BODY_RADIUS
-	capsule.height = BODY_HEIGHT
-	capsule.radial_segments = 12
-	capsule.rings = 4
-	shell.mesh = capsule
+	shell.multimesh = mm
 	shell.material_override = material()
 	shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	shell.position = Vector3(0.0, BODY_HEIGHT * 0.5 - feet, 0.0)

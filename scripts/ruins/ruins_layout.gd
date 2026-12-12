@@ -1173,7 +1173,7 @@ func _cover() -> void:
 		var clear := true
 		for name in points:
 			var p: Vector3 = points[name]
-			if Vector2(p.x - at.x, p.z - at.z).length() < reach + 1.4:
+			if Vector2(p.x - at.x, p.z - at.z).length() < maxf(reach, reach_z) + 1.4:
 				clear = false
 				break
 		if not clear:
@@ -1475,7 +1475,7 @@ func _scenery() -> void:
 		for k in count:
 			var width := _rng.randf_range(1.8, 2.6)
 			var depth := _rng.randf_range(1.2, 1.6)
-			var at := Vector3(_rng.randf_range(lo.x + width * 0.5, maxf(lo.x + width * 0.5, hi.x - width * 0.5)), 0, _rng.randf_range(lo.z + depth * 0.5, maxf(lo.z + depth * 0.5, hi.z - depth * 0.5)))
+			var at := Vector3(_rng.randf_range(lo.x + width * 0.5, maxf(lo.x + width * 0.5, hi.x - width * 0.5)), lo.y, _rng.randf_range(lo.z + depth * 0.5, maxf(lo.z + depth * 0.5, hi.z - depth * 0.5)))
 			towers.append({"at": at, "tall": _rng.randf_range(7.0, 26.0) * ruins.tall, "foot": 0.0, "width": width, "depth": depth, "yaw": float(_rng.randi_range(0, 3)) * PI * 0.5 + _rng.randf_range(-0.12, 0.12), "lean": Vector2(_rng.randf_range(-3.0, 3.0), _rng.randf_range(-3.0, 3.0)), "seed": _rng.randi(), "inside": true})
 	for i in ruins.giants:
 		var a := TAU * (float(i) + _rng.randf_range(0.1, 0.9)) / float(maxi(ruins.giants, 1))

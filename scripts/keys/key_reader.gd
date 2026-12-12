@@ -39,7 +39,11 @@ static var reads := 0
 static var opened := PackedStringArray()
 
 static var _lua_bind: RegEx
+static var _lua_bind_sq: RegEx
+static var _lua_bind_mix1: RegEx
+static var _lua_bind_mix2: RegEx
 static var _lua_unbind: RegEx
+static var _lua_unbind_sq: RegEx
 static var _conf_bind: RegEx
 static var _conf_unbind: RegEx
 
@@ -48,7 +52,11 @@ static func _patterns() -> void:
 	if _lua_bind != null:
 		return
 	_lua_bind = RegEx.create_from_string("^\\s*o\\.bind(?:_toggle)?\\(\\s*\"([^\"]{1,%d})\"\\s*,\\s*(?:\"([^\"]{0,200})\"|nil)" % COMBO_LONGEST)
+	_lua_bind_sq = RegEx.create_from_string("^\\s*o\\.bind(?:_toggle)?\\(\\s*'([^']{1,%d})'\\s*,\\s*(?:'([^']{0,200})'|nil)" % COMBO_LONGEST)
+	_lua_bind_mix1 = RegEx.create_from_string("^\\s*o\\.bind(?:_toggle)?\\(\\s*'([^']{1,%d})'\\s*,\\s*\"([^\"]{0,200})\"" % COMBO_LONGEST)
+	_lua_bind_mix2 = RegEx.create_from_string("^\\s*o\\.bind(?:_toggle)?\\(\\s*\"([^\"]{1,%d})\"\\s*,\\s*'([^']{0,200})'" % COMBO_LONGEST)
 	_lua_unbind = RegEx.create_from_string("^\\s*(?:hl|o)\\.unbind\\(\\s*\"([^\"]{1,%d})\"" % COMBO_LONGEST)
+	_lua_unbind_sq = RegEx.create_from_string("^\\s*(?:hl|o)\\.unbind\\(\\s*'([^']{1,%d})'" % COMBO_LONGEST)
 	_conf_bind = RegEx.create_from_string("^\\s*bind([a-z]*)\\s*=\\s*([^,#]*),([^,#]*)(?:,([^,#]*))?")
 	_conf_unbind = RegEx.create_from_string("^\\s*unbind\\s*=\\s*([^,#]*),([^,#]*)")
 
@@ -68,10 +76,18 @@ static func parse(text: String, lua: bool) -> Array:
 			continue  # a comment: never read
 		if lua:
 			var m := _lua_bind.search(line)
+			if m == null:
+				m = _lua_bind_sq.search(line)
+			if m == null:
+				m = _lua_bind_mix1.search(line)
+			if m == null:
+				m = _lua_bind_mix2.search(line)
 			if m != null:
 				out.append({"combo": m.get_string(1).strip_edges(), "name": clean(m.get_string(2))})
 				continue
 			var u := _lua_unbind.search(line)
+			if u == null:
+				u = _lua_unbind_sq.search(line)
 			if u != null:
 				out.append({"unbind": u.get_string(1).strip_edges()})
 		else:

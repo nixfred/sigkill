@@ -46,7 +46,8 @@ void fragment() {
 					continue;
 				}
 				float at = pit_r + t * ring_speed;
-				float band = exp(-pow((r - at) / ring_m, 2.0));
+				float band_d = (r - at) / max(ring_m, 0.0001);
+				float band = exp(-(band_d * band_d));
 				float trail = r < at ? exp(-(at - r) / 4.0) * 0.1 : 0.0;
 				// Fainter the farther it has run from the rim, so it washes past the player as a wave, never a flood.
 				float far = exp(-max(at - pit_r, 0.0) / 9.0);

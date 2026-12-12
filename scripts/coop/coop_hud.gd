@@ -124,15 +124,20 @@ func _bar(k: float, font: Font, s: Vector2) -> void:
 		var pill := Rect2(Vector2(x, bar.position.y + 4.0 * k), Vector2(w, bar.size.y - 8.0 * k))
 		var active := seat == mode.screen.focus
 		_root.draw_rect(pill, Color(hue, 0.28 if active else 0.12))
+		var hp_share := clampf(mode.health(seat) / CoopHunt.MAX_HEALTH, 0.0, 1.0)
+		var bar_h := maxf(2.0, 2.5 * k)
+		var hp_col := hue if hp_share > 0.35 else Color(1.0, 0.28, 0.32).lerp(Color(1.0, 0.72, 0.2), 0.5 + 0.5 * sin(_clock * 8.0))
+		_root.draw_rect(Rect2(Vector2(pill.position.x, pill.end.y - bar_h), Vector2(pill.size.x, bar_h)), Color(0, 0, 0, 0.55))
+		_root.draw_rect(Rect2(Vector2(pill.position.x, pill.end.y - bar_h), Vector2(pill.size.x * hp_share, bar_h)), hp_col)
 		if active:
-			_root.draw_line(Vector2(pill.position.x, pill.end.y), pill.end, hue, maxf(1.5, 2.0 * k))
-		_root.draw_string(font, Vector2(x + 9.0 * k, mid_y), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, hue.lightened(0.35))
+			_root.draw_line(Vector2(pill.position.x, pill.position.y), Vector2(pill.end.x, pill.position.y), hue, maxf(1.5, 2.0 * k))
+		_root.draw_string(font, Vector2(x + 9.0 * k, mid_y - 1.0 * k), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, hue.lightened(0.35))
 		x += w + 8.0 * k
 	# Middle: the wave, or the boss.
 	var b := mode.boss()
 	if b != null and is_instance_valid(b) and b.is_alive() and mode.phase == "wave":
 		var share := clampf(b.health() / float(CoopHunt.HEALTH["boss"]), 0.0, 1.0)
-		var label := "PEGGED  core 0  %d%%" % int(round(100.0 - share * 30.0))
+		var label := "PEGGED CORE  %d%%" % int(round(share * 100.0))
 		var lw := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		var bw := 300.0 * k
 		var left := s.x * 0.5 - (lw + bw + 14.0 * k) * 0.5

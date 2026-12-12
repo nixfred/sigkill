@@ -8,7 +8,7 @@ extends CanvasLayer
 ## Esc menu covers it. Draws only what the map says; reads nothing.
 
 const Palette = preload("res://scripts/palette.gd")
-const PANEL_AT := Vector2(16, 98)
+const PANEL_AT := Vector2(16, 120)
 const PANEL_W := 392.0
 const DOORS_SHOWN := 5
 const DOORS_COMPACT := 2
@@ -162,10 +162,25 @@ func _draw_view() -> void:
 	# hints, clear of the panel; shortened to fit: the sizes dropped but the last, then the oldest folders).
 	var size := 18 if not compact else 13
 	# In a small window it keeps clear of the weapons' panel at the bottom right (COMPACT_CLEAR wide).
-	var crumb := fit_breadcrumb(v.size.x - 48.0 if not compact else v.size.x - COMPACT_CLEAR * 2.0, size)
+	var max_w := v.size.x - 48.0 if not compact else maxf(v.size.x - COMPACT_CLEAR - 36.0, 120.0)
+	var crumb := fit_breadcrumb(max_w, size)
 	if crumb != "":
-		var w := _font.get_string_size(crumb, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-		var at := Vector2(maxf((v.size.x - w) * 0.5, 12.0), 92.0) if not compact else Vector2(maxf(v.size.x - COMPACT_CLEAR - w, 12.0), v.size.y - 64.0)
-		v.draw_rect(Rect2(at.x - 12, at.y - size - 4, minf(w + 24, v.size.x - 2.0 * at.x + 24.0), size + 12), Color(Palette.VOID, 0.7))
-		v.draw_rect(Rect2(at.x - 12, at.y + 7, minf(w + 24, v.size.x - 2.0 * at.x + 24.0), 2), Color(Palette.HOSTILE_AMBER, 0.85))
-		v.draw_string(_font, at, crumb, HORIZONTAL_ALIGNMENT_LEFT, v.size.x - at.x - 12.0, size, Palette.HOSTILE_AMBER.lerp(Color.WHITE, 0.25))
+		var w := minf(_font.get_string_size(crumb, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x, max_w)
+		var at := Vector2(maxf((v.size.x - w) * 0.5, 24.0), 92.0) if not compact else Vector2(maxf(v.size.x - COMPACT_CLEAR - w - 12.0, 24.0), v.size.y - 64.0)
+		var box_x := maxf(at.x - 12.0, 8.0)
+		var box_w := clampf(w + 24.0, 24.0, maxf(v.size.x - box_x - 8.0, 24.0))
+		v.draw_rect(Rect2(box_x, at.y - size - 4.0, box_w, size + 12.0), Color(Palette.VOID, 0.78))
+		v.draw_rect(Rect2(box_x, at.y + 7.0, box_w, 2.0), Color(Palette.HOSTILE_AMBER, 0.85))
+		v.draw_string(_font, at, crumb, HORIZONTAL_ALIGNMENT_LEFT, maxf(box_w - 24.0, 16.0), size, Palette.HOSTILE_AMBER.lerp(Color.WHITE, 0.25))
+	# Crisp doorway dwell feedback when stepping into a folder portal.
+	var prompt := map.door_prompt()
+	if not prompt.is_empty():
+		var ptext := str(prompt["label"])
+		var share := float(prompt["share"])
+		var pfs := 14 if compact else 18
+		var pw := maxf(_font.get_string_size(ptext, HORIZONTAL_ALIGNMENT_LEFT, -1, pfs).x + 28.0, 140.0)
+		var px := (v.size.x - pw) * 0.5
+		var py := v.size.y * 0.64
+		v.draw_rect(Rect2(px, py - pfs - 6.0, pw, pfs + 18.0), Color(Palette.VOID, 0.82))
+		v.draw_rect(Rect2(px, py + 9.0, pw * share, 3.0), accent)
+		v.draw_string(_font, Vector2(px + 14.0, py), ptext, HORIZONTAL_ALIGNMENT_LEFT, pw - 28.0, pfs, Palette.FLASH)

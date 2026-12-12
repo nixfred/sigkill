@@ -182,15 +182,52 @@ func spots(i: int) -> PackedVector3Array:
 	return islands[i]["spots"]
 
 
-## Where the player stands to begin: the laptop's deck, in front of its lid, facing the way out.
+## Where the player stands to begin: the laptop's deck, in front of its open lid, facing out across the network.
 func start_point() -> Vector3:
-	return top(0) + Vector3(0.0, 0.95, 3.5)
+	return top(0) + Vector3(0.0, 0.95, 2.0)
 
 
 func start_yaw() -> float:
 	var out: NetLink = links[NetBook.forward_from(islands[0]["id"])]
 	var to := out.p3 - start_point()
 	return atan2(-to.x, -to.z)
+
+
+## A clear point on machine `i`'s deck top nearest `preferred`: keeps the player capsule clear of solid machine blocks
+## and deck edges, snapping to the nearest clear deck spot when `preferred` overlaps a footprint.
+func safe_point(i: int, preferred: Vector3, pad: float = 0.65) -> Vector3:
+	if i < 0 or i >= islands.size():
+		return preferred
+	var isl: Dictionary = islands[i]
+	var at: Vector3 = isl["at"]
+	var half: Vector2 = isl["half"]
+	var margin := pad + 0.4
+	var lx := clampf(preferred.x - at.x, -half.x + margin, half.x - margin)
+	var lz := clampf(preferred.z - at.z, -half.y + margin, half.y - margin)
+	var pt := Vector2(lx, lz)
+	var blocked := false
+	for f in isl["foot"]:
+		if (f as Rect2).grow(pad).has_point(pt):
+			blocked = true
+			break
+	if not blocked:
+		for post in isl.get("posts", []):
+			if pt.distance_to(post as Vector2) < pad + 0.35:
+				blocked = true
+				break
+	if not blocked:
+		return Vector3(at.x + lx, at.y, at.z + lz)
+	var candidates: PackedVector3Array = isl["spots"]
+	if candidates.is_empty():
+		return at
+	var best: Vector3 = candidates[0]
+	var best_d := INF
+	for s in candidates:
+		var d := Vector2(s.x - preferred.x, s.z - preferred.z).length_squared()
+		if d < best_d:
+			best_d = d
+			best = s
+	return best
 
 
 ## The port of link `li` on machine `id`'s island (its pad's middle, on the deck).
@@ -257,7 +294,7 @@ func _build_island(i: int) -> void:
 	body.collision_layer = 1
 	body.collision_mask = 0
 	root.add_child(body)
-	var isl := {"id": m["id"], "i": i, "at": at, "half": half, "node": root, "body": body, "ports": {}, "gates": {}, "foot": [], "spots": PackedVector3Array(), "accent": accent, "kind": m["kind"]}
+	var isl := {"id": m["id"], "i": i, "at": at, "half": half, "node": root, "body": body, "ports": {}, "gates": {}, "posts": [], "foot": [], "spots": PackedVector3Array(), "accent": accent, "kind": m["kind"]}
 	islands.append(isl)
 	# The deck, its rim, and the stepped crystal under it.
 	_piece(root, _box, Vector3(0.0, -DECK_T * 0.5, 0.0), Vector3(half.x * 2.0, DECK_T, half.y * 2.0), 0, accent, body)
@@ -338,7 +375,12 @@ func _foot(isl: Dictionary, at: Vector3, size: Vector3) -> void:
 
 ## A solid machine part standing on the deck (`at` its footprint's middle on the deck, island-local).
 func _solid(isl: Dictionary, at: Vector3, size: Vector3, accent: Color, part: int = 2, basis: Basis = Basis.IDENTITY) -> MeshInstance3D:
-	_foot(isl, at, size)
+	var foot_size := size
+	if basis != Basis.IDENTITY:
+		var rx := absf(basis.x.x) * size.x + absf(basis.y.x) * size.y + absf(basis.z.x) * size.z
+		var rz := absf(basis.x.z) * size.x + absf(basis.y.z) * size.y + absf(basis.z.z) * size.z
+		foot_size = Vector3(rx, size.y, rz)
+	_foot(isl, at, foot_size)
 	return _piece(isl["node"], _box, at + Vector3.UP * size.y * 0.5, size, part, accent, isl["body"], basis)
 
 
@@ -362,7 +404,7 @@ func _screen(isl: Dictionary, at: Vector3, size: Vector2, style: int, accent: Co
 func _laptop(isl: Dictionary) -> void:
 	var a: Color = isl["accent"]
 	var half: Vector2 = isl["half"]
-	# The keyboard: rows of keycaps (one MultiMesh) on the back half of the deck, the trackpad lit in front.
+	# The keyboard: rows of keycaps (one MultiMesh) on the back (+Z) half of the deck, the trackpad lit toward -Z.
 	var keys := MultiMesh.new()
 	keys.transform_format = MultiMesh.TRANSFORM_3D
 	keys.mesh = _box
@@ -373,7 +415,7 @@ func _laptop(isl: Dictionary) -> void:
 	for rr in rows:
 		for c in cols:
 			var x := (float(c) - (cols - 1) * 0.5) * 1.18 + (0.3 if rr % 2 == 1 else 0.0)
-			var z := -half.y + 1.4 + rr * 1.18
+			var z := half.y - 1.4 - rr * 1.18
 			keys.set_instance_transform(rr * cols + c, Transform3D(Basis.from_scale(cap), Vector3(x, 0.07, z)))
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = "Keys"
@@ -385,20 +427,20 @@ func _laptop(isl: Dictionary) -> void:
 	mmi.set_instance_shader_parameter("part", 2.0)
 	mmi.set_instance_shader_parameter("energy", 0.8)
 	(isl["node"] as Node3D).add_child(mmi)
-	_deco(isl, Vector3(0.0, 0.03, 2.6), Vector3(5.0, 0.04, 2.8), a, 3, Basis.IDENTITY, 0.25)
-	# The lid, open past upright behind the keys, its screen running the trace.
-	var hinge := Vector3(0.0, 0.0, -half.y + 0.2)
-	var tilt := Basis(Vector3.RIGHT, deg_to_rad(-14.0))
+	_deco(isl, Vector3(0.0, 0.03, -0.8), Vector3(5.0, 0.04, 2.8), a, 3, Basis.IDENTITY, 0.25)
+	# The lid, open past upright on the +Z edge behind the player, its terminal screen facing -Z across the deck so Link 0 leaves unobstructed.
+	var hinge := Vector3(0.0, 0.0, half.y - 0.2)
+	var tilt := Basis(Vector3.RIGHT, deg_to_rad(14.0))
 	var lid := Vector3(half.x * 2.0 - 0.6, 11.0, 0.5)
-	var mid := hinge + tilt * Vector3(0.0, lid.y * 0.5, -0.25)
-	_foot(isl, Vector3(0.0, 0.0, hinge.z - 0.6), Vector3(lid.x, 0.0, 2.0))
+	var mid := hinge + tilt * Vector3(0.0, lid.y * 0.5, 0.25)
+	_foot(isl, Vector3(0.0, 0.0, hinge.z + 0.6), Vector3(lid.x, 0.0, 2.0))
 	_piece(isl["node"], _box, mid, lid, 2, a, isl["body"], tilt)
-	var face := mid + tilt * Vector3(0.0, 0.3, 0.3)
-	var screen := _screen(isl, face, Vector2(lid.x - 1.2, lid.y - 1.4), KeyWindow.Style.TERMINAL, a, "localhost: traceroute %s" % NetBook.TARGET, tilt)
+	var face := mid + tilt * Vector3(0.0, 0.3, -0.3)
+	var screen := _screen(isl, face, Vector2(lid.x - 1.2, lid.y - 1.4), KeyWindow.Style.TERMINAL, a, "localhost: traceroute %s" % NetBook.TARGET, tilt * Basis(Vector3.UP, PI))
 	screen.set_param("glyph", 0.42)
 	# A little cover on the deck: two low blocks (a mouse, a mug of a drive).
-	_solid(isl, Vector3(-5.6, 0.0, 3.6), Vector3(2.4, 1.2, 1.6), a)
-	_solid(isl, Vector3(5.8, 0.0, 2.2), Vector3(1.6, 1.6, 1.6), a)
+	_solid(isl, Vector3(-5.6, 0.0, -1.8), Vector3(2.4, 1.2, 1.6), a)
+	_solid(isl, Vector3(5.8, 0.0, -0.8), Vector3(1.6, 1.6, 1.6), a)
 
 
 func _router(isl: Dictionary) -> void:
@@ -539,7 +581,9 @@ func _port_for(li: int, id: String, toward: Vector3, proto: String, to_id: Strin
 	(isl["gates"] as Dictionary)[li] = true
 	_piece(isl["node"], _cyl, local + Vector3.UP * 0.04, Vector3(PORT_R * 2.0, 0.08, PORT_R * 2.0), 3, c, null, Basis.IDENTITY, 0.7)
 	for s in [-1.0, 1.0]:
-		_piece(isl["node"], _box, local + face * Vector3(s * 2.0, 1.7, 0.0), Vector3(0.32, 3.4, 0.32), 2, c, isl["body"], face)
+		var post := local + face * Vector3(s * 2.0, 1.7, 0.0)
+		_piece(isl["node"], _box, post, Vector3(0.32, 3.4, 0.32), 2, c, isl["body"], face)
+		(isl["posts"] as Array).append(Vector2(post.x, post.z))
 	_piece(isl["node"], _box, local + Vector3.UP * 3.45, Vector3(4.3, 0.3, 0.32), 2, c, null, face)
 	var tag := Label3D.new()
 	tag.font = Palette.mono_font()

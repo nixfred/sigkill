@@ -39,8 +39,11 @@ const DRIFT_B_TURN := -0.22
 
 enum { TOWER, SLAB, TEAL, MINT, FLOW, BEACON, BUCKETS }
 const LIGHTS := {TEAL: "teal", MINT: "mint", FLOW: "flow", BEACON: "beacon"}
+## Maximum distinct skyline layouts cached statically (LRU eviction prevents unbounded growth).
+const CACHE_LAST := 8
 
 static var _kept: Dictionary = {}
+static var _kept_order: Array[String] = []
 
 var _rng := RandomNumberGenerator.new()
 var _ring: Node3D
@@ -59,7 +62,10 @@ func _ready() -> void:
 	_fresh = built.is_empty()
 	if _fresh:
 		built = _build()
-		_kept[key] = built
+		_cache_put(key, built)
+	else:
+		_kept_order.erase(key)
+		_kept_order.append(key)
 	_show("Towers", built["towers"], self)
 	_ring = Node3D.new()
 	_ring.name = "Ring"
@@ -75,6 +81,16 @@ func _ready() -> void:
 	_drift_b.name = "DriftB"
 	add_child(_drift_b)
 	_show("Mesh", built["drift_b"], _drift_b)
+
+
+static func _cache_put(key: String, built: Dictionary) -> void:
+	if _kept.has(key):
+		_kept_order.erase(key)
+	elif _kept_order.size() >= CACHE_LAST:
+		var oldest: String = _kept_order.pop_front()
+		_kept.erase(oldest)
+	_kept[key] = built
+	_kept_order.append(key)
 
 
 ## Turns the ring about its own upright and the drifting groups about the arena's, each set from its
@@ -270,10 +286,10 @@ func _slab(kit: ShapeKit, i: int) -> void:
 	kit.box(SLAB, at, Vector3(_rng.randf_range(6.0, 10.0), _rng.randf_range(28.0, 46.0), _rng.randf_range(1.5, 3.0)), turn)
 
 
-## Drifting shard `i`: an octahedron turned at random, its edges lit.
+## Drifting shard `i`: an octahedron turned at random, its edges lit; lofted clear of the lower HUD band.
 func _shard(kit: ShapeKit, i: int) -> void:
 	var angle := TAU * (i + 0.3) / 5.0 + _rng.randf_range(-0.3, 0.3)
-	var at := _round(angle, _rng.randf_range(110.0, 200.0), _rng.randf_range(40.0, 95.0))
+	var at := _round(angle, _rng.randf_range(120.0, 210.0), _rng.randf_range(54.0, 108.0))
 	var tilt := Vector3(_rng.randf_range(-0.4, 0.4), 1.0, _rng.randf_range(-0.4, 0.4)).normalized()
 	var length := _rng.randf_range(18.0, 34.0)
 	kit.spike(SLAB, at - tilt * length * 0.5, at + tilt * length * 0.5, length * 0.3, 4, 0.5, _rng.randf_range(0.0, 90.0))

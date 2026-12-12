@@ -183,14 +183,20 @@ func _ready() -> void:
 		_fit_box()
 
 	_tag.text = tag_text
-	_tag.position.y = _art.tag_y()  # clear of the creature (A2b), at its size (A5)
+	_tag.position.y = _art.tag_y() + _body_rest.y - 0.9  # clear of the creature (A2b), at its size (A5)
 	_tag.font = Palette.mono_font()
-	_tag.font_size = 48
-	_tag.pixel_size = 0.006
-	_tag.outline_size = 10
+	_tag.font_size = 34
+	_tag.fixed_size = true
+	_tag.pixel_size = 0.00068
+	_tag.outline_size = 8
 	_tag.modulate = Palette.MINT
 	_tag.outline_modulate = Palette.VOID
 	_tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_tag.visibility_range_begin = 1.4
+	_tag.visibility_range_begin_margin = 0.5
+	_tag.visibility_range_end = 28.0
+	_tag.visibility_range_end_margin = 6.0
+	_tag.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 
 	if not (derezz is Derezz):
 		derezz = load(DEFAULT_DEREZZ_PATH)
@@ -232,7 +238,16 @@ func health() -> float:
 ## True when `point` is in the dummy's head zone (C17): the top of its prism, WeaponDef's
 ## HEAD_ZONE_M deep. A rail kill there is called out as "kill -9".
 func is_head_hit(point: Vector3) -> bool:
-	return point.y >= _body.global_position.y + _hex.height * 0.5 - WeaponDefScript.HEAD_ZONE_M
+	var scale_y: float = maxf(_art.size_scale, 1.0) if _art != null else 1.0
+	var h: float = _hex.height * scale_y
+	var feet_y: float = _body.global_position.y - _hex.height * 0.5
+	var top: float = feet_y + h
+	if _box != null and _box.shape is BoxShape3D:
+		var box_h: float = (_box.shape as BoxShape3D).size.y
+		top = maxf(top, _box.global_position.y + box_h * 0.5)
+		h = maxf(h, box_h)
+	var zone: float = minf(WeaponDefScript.HEAD_ZONE_M * scale_y, h * 0.4)
+	return point.y >= top - zone
 
 
 ## /dev/null (C31): a hole holds it for `seconds` more (renewed each step it is held): while held its brain
@@ -285,7 +300,9 @@ func hole_pull_scale() -> float:
 func take_hup(t: SighupTuning, by: int = 0) -> bool:
 	if state != State.ALIVE or brain == null or _follows() or sealed or sessile():
 		return false
-	var took := brain.hangup(t, by, DaemonDirector.of(self))
+	var took: bool = brain.hangup(t, by, DaemonDirector.of(self))
+	if took and voice != null and voice.has_method("interrupt"):
+		voice.interrupt()
 	_show_hup()
 	return took
 
@@ -299,9 +316,11 @@ func hup_look() -> HupLook:
 func _show_hup() -> void:
 	if brain == null:
 		return
+	if _hup_look != null and not is_instance_valid(_hup_look):
+		_hup_look = null
 	var phase: int = brain.hup if is_alive() else 0
 	if _hup_look == null:
-		if phase == 0:
+		if phase == 0 or _art == null or not is_instance_valid(_art):
 			return
 		_hup_look = HupLook.of(_art)
 	_hup_look.show_phase(phase, brain.hup_share())
@@ -333,7 +352,7 @@ func hit(damage: float, point: Vector3 = Vector3.INF, direction: Vector3 = Vecto
 		frost.thaw()
 		_art.frozen = false
 		scale *= frost.tuning.frozen_hit_scale
-		if damage >= frost.tuning.shatter_damage:
+		if hit_cap <= 0.0 and damage >= frost.tuning.shatter_damage:
 			_health = 0.0
 	var dealt := damage * scale
 	if hit_cap > 0.0:
@@ -358,12 +377,14 @@ func hit(damage: float, point: Vector3 = Vector3.INF, direction: Vector3 = Vecto
 
 ## chmod 000's beam on it for `seconds` (C29): its freeze meter builds; true when that froze it just now.
 ## Nothing while it is down, and nothing on a joiner's copy of the host's daemon (the host judges).
-func chill(seconds: float, _point: Vector3 = Vector3.INF, _direction: Vector3 = Vector3.ZERO, _source: String = "") -> bool:
+func chill(seconds: float, _point: Vector3 = Vector3.INF, _direction: Vector3 = Vector3.ZERO, _source: String = "", freeze_tuning: FreezeTuning = null) -> bool:
 	if state != State.ALIVE or _follows() or frost == null or sealed or sessile():
 		return false
-	var froze := frost.beam(seconds)
+	var froze: bool = frost.beam(seconds, freeze_tuning)
 	if froze:
 		_art.frozen = true
+		if voice != null and voice.has_method("interrupt"):
+			voice.interrupt()
 	_show_frost()
 	return froze
 
@@ -385,7 +406,9 @@ func follow_frost(bits: int) -> void:
 
 ## Its frost on screen, made the first time there is any.
 func _show_frost() -> void:
-	if _frost_look == null and frost != null and (frost.chill > 0.0 or frost.frozen()):
+	if _frost_look != null and not is_instance_valid(_frost_look):
+		_frost_look = null
+	if _frost_look == null and frost != null and (frost.chill > 0.0 or frost.frozen()) and _art != null and is_instance_valid(_art):
 		_frost_look = FrostLook.of(_art, frost)
 
 
@@ -593,11 +616,14 @@ func _go_home() -> void:
 	brain.holds_slot = false
 	brain.prey = 0
 	brain.burst_left = 0
+	brain.cooldown = 0.0
+	brain._clear_hup()
 	brain.state = DaemonBrain.State.HOME if state == State.ALIVE else DaemonBrain.State.DOWN
 	brain.state_t = 0.0
 	if brain.moved:
 		global_transform = brain.home
 		brain.moved = false
+	_show_hup()
 
 
 ## The box round the body where the art has it now (C27b): beside the cylinder, under the Body.
@@ -715,6 +741,7 @@ func _build_art(seed: int) -> void:
 	var old := _art
 	_art = DaemonArt.make(art, self, seed)
 	_frost_look = null  # it lived under the old art (C29)
+	_hup_look = null  # it lived under the old art (C32)
 	if frost != null:
 		frost.kind = Frost.Kind.ELITE if _art.elite else Frost.Kind.DAEMON
 	if old != null:
@@ -727,10 +754,13 @@ func _build_art(seed: int) -> void:
 		_art.set_unstable(old.unstable())
 	if brain != null:
 		brain.art = _art
+		brain.elite = _art.elite
+		if not _art.elite:
+			brain._charging = false
 	if _box != null:
 		(_box.shape as BoxShape3D).size = _art.box_size()
 		_fit_box()
-	_tag.position.y = _art.tag_y()
+	_tag.position.y = _art.tag_y() + _body_rest.y - 0.9
 	max_health = maxf(_base_health, _elite_health_now()) if _art.elite else _base_health
 	_health = minf(_health, max_health)
 

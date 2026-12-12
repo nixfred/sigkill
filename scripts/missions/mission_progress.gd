@@ -62,7 +62,7 @@ func load_file() -> String:
 	if path == "":
 		last_load = "defaults"
 		return last_load
-	if not FileAccess.file_exists(path):
+	if not FileAccess.file_exists(path) and not FileAccess.file_exists(SettingsFile.backup_path(path)):
 		last_load = "missing"
 		return last_load
 	var doc := SettingsFile.read(path)
@@ -162,9 +162,7 @@ func record(def: MissionDef, seconds: float, logs: int) -> Dictionary:
 	if MissionRunner.is_finale(def):
 		finished = true  # the ending reached (C44): saved with the rest just below
 	save()
-	for w in def.grants:
-		if Progress.current().grant_weapon(w):
-			out["granted"].append(w)
+	out["granted"] = Progress.current().grant_weapons(def.grants)
 	return out
 
 

@@ -222,13 +222,14 @@ func buffer_of(id: int) -> PipeBuffer:
 
 ## chmod 000's beam on player `victim` for `seconds` (C29): its freeze meter builds, never on a dead or
 ## spawn-protected player. True when that froze it just now.
-func chill_player(victim: int, seconds: float) -> bool:
+func chill_player(victim: int, seconds: float, freeze_tuning: FreezeTuning = null) -> bool:
 	if not states.has(victim):
 		return false
 	var s: Dictionary = states[victim]
 	if s["dead"] or s["protect_left"] > 0.0:
 		return false
-	return s["frost"].beam(seconds)
+	var f: Frost = s["frost"]
+	return f.beam(seconds, freeze_tuning)
 
 
 ## `id`'s freeze meter as the host counts it (C29): a Frost, or null for no such player.
@@ -646,8 +647,8 @@ func damage_player(victim: int, killer: int, amount: float) -> Dictionary:
 		_sudo_changed[victim] = true
 		if killer != victim:
 			states[killer]["kills"] += 1
-			if states[killer]["sudo"].kill():
-				_sudo_changed[killer] = true  # a sudo charge earned
+			if not states[killer]["dead"] and states[killer]["sudo"].kill():
+				_sudo_changed[killer] = true  # a sudo charge earned (living killer only)
 		record.kill(killer, victim)
 	return {"health": s["health"], "killed": killed}
 

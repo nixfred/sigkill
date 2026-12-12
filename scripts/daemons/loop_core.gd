@@ -87,6 +87,7 @@ func _build() -> void:
 	size_low = 0.98
 	size_high = 1.04
 	elite_size = 1.0
+	elite = false
 	_count = pick(60, 0, RACERS_LOW, RACERS_HIGH)
 	_lean = lerpf(-0.25, 0.25, dice(61, 0))
 	_tilt = lerpf(-0.12, 0.12, dice(62, 0))

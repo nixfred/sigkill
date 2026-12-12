@@ -11,8 +11,8 @@ const LineShader = preload("res://shaders/visor_line.gdshader")
 const NodeShader = preload("res://shaders/visor_node.gdshader")
 
 ## The most lines and marks drawn at once, and the strip's segments.
-const LINES_MOST := 128
-const MARKS_MOST := 192
+const LINES_MOST := 512
+const MARKS_MOST := 256
 const SEGMENTS := 28
 ## A box round everything, so the GPU-placed strips are never culled.
 const EVERYWHERE := AABB(Vector3(-5000.0, -5000.0, -5000.0), Vector3(10000.0, 10000.0, 10000.0))

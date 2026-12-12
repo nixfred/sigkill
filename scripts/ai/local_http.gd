@@ -15,6 +15,8 @@ const READ_CHUNK := 65536
 var state: State = State.IDLE
 ## Milliseconds from the start to the first byte of the answer, or -1.
 var first_byte_ms := -1
+## Failure reason when state == State.FAILED: "", "timeout", "too_large", or "unreachable".
+var error_kind := ""
 
 var _peer: StreamPeerTCP
 var _request := PackedByteArray()
@@ -29,6 +31,8 @@ var _started := 0
 func start(port: int, method: String, path: String, body: PackedByteArray, deadline: int, cap: int) -> bool:
 	if state != State.IDLE or port < 1 or port > Detector.PORT_LAST:
 		return false
+	error_kind = ""
+	first_byte_ms = -1
 	var head := "%s %s HTTP/1.0\r\nHost: %s:%d\r\nAccept: application/json\r\nConnection: close\r\n" % [method, path, Detector.LOCALHOST, port]
 	if not body.is_empty():
 		head += "Content-Type: application/json\r\nContent-Length: %d\r\n" % body.size()
@@ -39,6 +43,7 @@ func start(port: int, method: String, path: String, body: PackedByteArray, deadl
 	_started = Time.get_ticks_msec()
 	_peer = StreamPeerTCP.new()
 	if _peer.connect_to_host(Detector.LOCALHOST, port) != OK:
+		error_kind = "unreachable"
 		state = State.FAILED
 		return false
 	state = State.CONNECTING
@@ -50,24 +55,22 @@ func poll() -> State:
 	if state == State.DONE or state == State.FAILED or state == State.IDLE:
 		return state
 	if Time.get_ticks_msec() > _deadline:
-		close()
-		state = State.FAILED
-		return state
+		return _fail("timeout")
 	_peer.poll()
 	var status := _peer.get_status()
 	if state == State.CONNECTING:
 		if status == StreamPeerTCP.STATUS_CONNECTED:
 			state = State.SENDING
 		elif status != StreamPeerTCP.STATUS_CONNECTING:
-			return _fail()
+			return _fail("unreachable")
 		else:
 			return state
 	if state == State.SENDING:
 		if status != StreamPeerTCP.STATUS_CONNECTED:
-			return _fail()
+			return _fail("unreachable")
 		var put: Array = _peer.put_partial_data(_request.slice(_sent))
 		if put[0] != OK:
-			return _fail()
+			return _fail("unreachable")
 		_sent += put[1]
 		if _sent < _request.size():
 			return state
@@ -77,17 +80,17 @@ func poll() -> State:
 			if status == StreamPeerTCP.STATUS_NONE:
 				state = State.DONE  # a clean close: the whole answer is in
 				return state
-			return _fail()
+			return _fail("unreachable")
 		var waiting := _peer.get_available_bytes()
 		if waiting > 0:
 			var got: Array = _peer.get_partial_data(mini(mini(waiting, READ_CHUNK), _cap + 1 - _raw.size()))
 			if got[0] != OK:
-				return _fail()
+				return _fail("unreachable")
 			if first_byte_ms < 0:
 				first_byte_ms = Time.get_ticks_msec() - _started
 			_raw.append_array(got[1])
 			if _raw.size() > _cap:
-				return _fail()
+				return _fail("too_large")
 	return state
 
 
@@ -103,7 +106,8 @@ func close() -> void:
 		_peer.disconnect_from_host()
 
 
-func _fail() -> State:
+func _fail(kind: String = "unreachable") -> State:
+	error_kind = kind
 	close()
 	state = State.FAILED
 	return state

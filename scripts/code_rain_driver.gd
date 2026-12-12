@@ -78,6 +78,16 @@ func _ready() -> void:
 	tree.node_removed.connect(_on_node_changed)
 
 
+func _exit_tree() -> void:
+	var tree := get_tree()
+	if tree == null:
+		return
+	if tree.node_added.is_connected(_on_node_changed):
+		tree.node_added.disconnect(_on_node_changed)
+	if tree.node_removed.is_connected(_on_node_changed):
+		tree.node_removed.disconnect(_on_node_changed)
+
+
 ## The tuning in use: the resource given, or the built-in defaults if it was unusable.
 func active_tuning() -> Tuning:
 	return _t
@@ -144,6 +154,9 @@ func is_enabled() -> bool:
 
 
 func _on_node_changed(node: Node) -> void:
+	# Cheap early reject for transient VFX, UI, audio, and leaf visual nodes before group checks.
+	if not (node is Node3D) or node is MeshInstance3D or node is OmniLight3D or node is GPUParticles3D or node is CPUParticles3D or node is Label3D or node is AudioStreamPlayer3D:
+		return
 	if node.is_in_group(TARGET_GROUP) or node.is_in_group(SURFACE_GROUP):
 		_dirty = true
 

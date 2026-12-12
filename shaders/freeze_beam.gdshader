@@ -20,9 +20,9 @@ instance uniform float strength : instance_index(0) = 1.0;
 instance uniform float length_m : instance_index(1) = 1.0;
 
 void fragment() {
-	float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));
+	float facing = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
 	float along = UV.y * length_m;
-	float edge = pow(facing, mix(1.6, 0.6, core));
+	float edge = pow(max(facing, 0.0), mix(1.6, 0.6, core));
 	if (core > 0.5) {
 		ALBEDO = hot.rgb * energy * edge * strength;
 	} else {

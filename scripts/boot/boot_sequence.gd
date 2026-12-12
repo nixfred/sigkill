@@ -121,6 +121,9 @@ var _link_parked := false
 var _lines: VBoxContainer
 var _spinner: Label
 var _gpu_label: Label
+var _pad_hint: Label
+var _consent_focus := true
+var _pad_seen := false
 var _queue: Array[Label] = []
 var _typed := 0.0
 var _pause_ms := 0.0
@@ -164,6 +167,7 @@ func _process(delta: float) -> void:
 		return
 	if _phase == Phase.LINKING:
 		_poll_link(ms)
+	_update_pad_hint()
 	if _typing():
 		return
 	match _phase:
@@ -178,6 +182,32 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	var pad := event as InputEventJoypadButton
+	if pad != null and pad.pressed:
+		_pad_seen = true
+		if _phase == Phase.CONSENT and not _typing():
+			match pad.button_index:
+				JOY_BUTTON_A:
+					get_viewport().set_input_as_handled()
+					_answer_consent(_consent_focus)
+				JOY_BUTTON_B:
+					get_viewport().set_input_as_handled()
+					_answer_consent(false)
+				JOY_BUTTON_START:
+					get_viewport().set_input_as_handled()
+					_leave(true)
+				JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_UP:
+					get_viewport().set_input_as_handled()
+					_consent_focus = true
+					_update_pad_hint()
+				JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_DPAD_DOWN:
+					get_viewport().set_input_as_handled()
+					_consent_focus = false
+					_update_pad_hint()
+		elif pad.button_index in [JOY_BUTTON_A, JOY_BUTTON_B, JOY_BUTTON_START]:
+			get_viewport().set_input_as_handled()
+			_leave(true)
+		return
 	var key := event as InputEventKey
 	if key == null or not key.pressed or key.echo:
 		return
@@ -335,6 +365,13 @@ func _build_screen() -> void:
 	add_child(hint)
 	hint.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 48)
 	hint.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_pad_hint = _make_label(_t.prompt_color, _t.hint_font_size)
+	_pad_hint.visible = false
+	add_child(_pad_hint)
+	_pad_hint.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 48)
+	_pad_hint.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_pad_hint.position.y -= 34.0
+	_update_pad_hint()
 	# The version, small and dim in the opposite corner (project.godot's, as the window's title has it).
 	_version = _make_label(_t.text_color, _t.hint_font_size)
 	_version.text = SettingsApply.version_tag()
@@ -408,7 +445,7 @@ func _route() -> void:
 		_scripted()
 		return
 	var local: bool = chosen.adapter_name() == "local"
-	if local:
+	if local and found.agent != "local":
 		_say(LOCAL_LINE)
 	_who = "the local model server" if local else String(chosen.adapter_name())
 	match _link.consent():
@@ -424,8 +461,10 @@ func _route() -> void:
 
 
 static func _agent_line(found: Found, chosen) -> String:
-	var name := found.agent if Detector.KNOWN_AGENTS.has(found.agent) else ""
+	var name: String = found.agent if Detector.KNOWN_AGENTS.has(found.agent) else ""
 	if found.agent_state == Found.AgentState.KNOWN and name != "":
+		if name == "local":
+			return "Omarchy default agent: local. Linking local model server..."
 		if chosen != null and chosen.adapter_name() == name:
 			return "Omarchy default agent: %s. Linking..." % name
 		if not found.agent_cli_present:
@@ -519,6 +558,20 @@ func _tick_spinner(ms: float) -> void:
 
 func _spin() -> void:
 	_spinner.text = "thinking  %s   waiting for %s" % [SPINNER[_spin_at], _who]
+
+
+func _update_pad_hint() -> void:
+	if _pad_hint == null:
+		return
+	var show := _pad_seen or not Input.get_connected_joypads().is_empty()
+	_pad_hint.visible = show
+	if not show:
+		return
+	if _phase == Phase.CONSENT and not _typing():
+		var pick := ">allow<  keep AI off" if _consent_focus else "allow  >keep AI off<"
+		_pad_hint.text = "Pad: [D-pad] %s   [A] confirm   [B] off   [Start] skip" % pick
+	else:
+		_pad_hint.text = "Pad: [A / Start] skip to the arena"
 
 
 func _show_gpu() -> void:

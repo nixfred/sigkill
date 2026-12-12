@@ -37,10 +37,14 @@ const NODE_NAME := "FolderMap"
 ## The dev and test flag that begins it as the arena loads (with --demo, or under --script).
 const FLAG := "--fsmap"
 const GATE_EVERY_S := 2.0
-## A door takes the player through when they stand within REACH_M of its edge line and WIDE_M of its middle; a way down
-## or the way out when within PIT_M of its cell's middle. None for SETTLE_S after a room loads.
+## A door takes the player through when they stand within REACH_M (BACK_REACH_M for the back door) of its edge line
+## and WIDE_M of its middle for its brief dwell; a way down or the way out when within PIT_M of its cell's middle.
 const REACH_M := 1.2
+const BACK_REACH_M := 0.85
 const WIDE_M := 1.7
+const DOOR_DWELL_S := 0.14
+const BACK_DWELL_S := 0.26
+const PREWARM_M := 6.5
 const PIT_M := 1.25
 const SETTLE_S := 0.8
 ## Where the player stands back in a room it came up into: this far inside the door it came out of.
@@ -119,6 +123,9 @@ var _lines: VisorLines = null
 var _clock := 0.0
 var _gate_wait := 0.0
 var _settle := SETTLE_S
+var _dwell_door := ""
+var _dwell_t := 0.0
+var _dwell_need := DOOR_DWELL_S
 
 
 ## The map of the arena `node` is (its own child), else any standing one not on its way out (an arena reloading has two
@@ -278,6 +285,8 @@ func end() -> void:
 	running = false
 	for e in enemies:
 		if is_instance_valid(e) and not e.is_queued_for_deletion():
+			if director != null and is_instance_valid(director) and e.brain != null:
+				director.release_slot(e.brain)
 			e.queue_free()
 	enemies.clear()
 	_release_parked()
@@ -287,9 +296,18 @@ func end() -> void:
 		rounds.hold(false)
 	if director != null and is_instance_valid(director):
 		director.forget_brains()
-	if _hud != null and is_instance_valid(_hud):
-		_hud.queue_free()
+	if maze_view != null and is_instance_valid(maze_view):
+		maze_view.queue_free()
+	maze_view = null
+	maze = null
+	maze_out.clear()
+	doors.clear()
+	for child in get_children():
+		child.queue_free()
 	_hud = null
+	_lines = null
+	_dwell_door = ""
+	_dwell_t = 0.0
 	clear()
 	ended.emit()
 
@@ -485,19 +503,61 @@ func _daemon_spots(count: int) -> Array:
 	return out
 
 
-## The player at the start, or just inside the door it came back up out of, facing into the room.
+## The player at the start (clear of the back door), or just inside the door it came back up out of, clear of cover,
+## facing into the room.
 func _place_player() -> void:
 	if player == null or not is_instance_valid(player) or not player.has_method("set_spawn"):
 		return
-	if level > 0 or came_from == "":
+	if level > 0:
+		return
+	if came_from == "":
+		# Nudge default room spawn slightly forward into the room so backing up briefly never trips the back door.
+		for e in doors:
+			if int(e["index"]) < 0:
+				var d: Dictionary = e["d"]
+				var out: Vector3 = d["out"]
+				var local_at := _clear_spawn_near(d["at"] as Vector3, out, [2.75, 2.5, 2.25, 2.0])
+				var at: Vector3 = world.global_transform * local_at
+				player.set_spawn(Transform3D(Basis.looking_at(-out, Vector3.UP), at))
+				return
 		return
 	for e in doors:
 		if str(e["name"]) == came_from and int(e["index"]) >= 0:
 			var d: Dictionary = e["d"]
 			var out: Vector3 = d["out"]
-			var at: Vector3 = world.global_transform * ((d["at"] as Vector3) - out * BACK_IN_M + Vector3(0, RuinsLayout.STAND_Y, 0))
+			var local_at := _clear_spawn_near(d["at"] as Vector3, out, [BACK_IN_M, 2.6, 2.3, 2.9, 2.0, 3.8, 4.1])
+			var at: Vector3 = world.global_transform * local_at
 			player.set_spawn(Transform3D(Basis.looking_at(-out, Vector3.UP), at))
 			return
+
+
+## Finds a local-space spawn point inward from `door_at` along `-out` that stays on open floor and clear of all cover.
+func _clear_spawn_near(door_at: Vector3, out: Vector3, distances: Array) -> Vector3:
+	var side := Vector3(-out.z, 0.0, out.x)
+	var fallback := door_at - out * float(distances[0]) + Vector3(0.0, RuinsLayout.STAND_Y, 0.0)
+	if world == null or world.layout == null:
+		return fallback
+	for dist in distances:
+		for lat in [0.0, 0.85, -0.85, 1.4, -1.4]:
+			var cand := door_at - out * float(dist) + side * float(lat) + Vector3(0.0, RuinsLayout.STAND_Y, 0.0)
+			if Vector2(cand.x - door_at.x, cand.z - door_at.z).length() > BACK_IN_M + 0.85:
+				continue
+			var c := world.layout.cell_at(cand)
+			if world.layout.cell(c) != RuinsLayout.Cell.FLOOR:
+				continue
+			if _spawn_clear_of_boxes(cand, 0.55):
+				return cand
+	return fallback
+
+
+func _spawn_clear_of_boxes(local_at: Vector3, radius: float) -> bool:
+	for b in world.layout.boxes:
+		var xf: Transform3D = b["xform"]
+		var sz: Vector3 = b["size"]
+		var rel: Vector3 = xf.affine_inverse() * local_at
+		if absf(rel.x) < sz.x * 0.5 + radius and absf(rel.z) < sz.z * 0.5 + radius and absf(rel.y) < sz.y * 0.5 + 0.9:
+			return false
+	return true
 
 
 # --- Going places. ---
@@ -587,15 +647,39 @@ func _physics_process(delta: float) -> void:
 				deeper(i)
 				return
 		return
+	var lp := world.to_local(p)
+	var matched_door: Dictionary = {}
 	for e in doors:
 		var d: Dictionary = e["d"]
 		var out: Vector3 = d["out"]
-		var rel: Vector3 = world.to_local(p) - (d["at"] as Vector3)
+		var rel: Vector3 = lp - (d["at"] as Vector3)
 		var along := rel.dot(out)
 		var across := absf(rel.dot(Vector3(-out.z, 0, out.x)))
-		if along > -REACH_M and along < 1.0 and across < WIDE_M and absf(rel.y - RuinsLayout.STAND_Y) < 1.6:
-			through(e)
-			return
+		var is_back := int(e["index"]) < 0
+		# In real layer, pre-warm nearby unscanned subfolder doors before the player reaches the threshold.
+		if not is_back and layer == "real" and source != null and source.has_method("busy") and not source.busy() and rel.length() < PREWARM_M:
+			var target_path := path + PackedStringArray([str(e["name"])])
+			if not source.ready_for(target_path):
+				source.want(target_path)
+		var reach := BACK_REACH_M if is_back else REACH_M
+		if along > -reach and along < 1.0 and across < WIDE_M and absf(rel.y - RuinsLayout.STAND_Y) < 1.6:
+			matched_door = e
+			break
+	if not matched_door.is_empty():
+		var dname := str(matched_door["name"])
+		var need := BACK_DWELL_S if int(matched_door["index"]) < 0 else DOOR_DWELL_S
+		if _dwell_door != dname:
+			_dwell_door = dname
+			_dwell_t = 0.0
+			_dwell_need = need
+		_dwell_t += delta
+		if _dwell_t >= need:
+			_dwell_door = ""
+			_dwell_t = 0.0
+			through(matched_door)
+	else:
+		_dwell_door = ""
+		_dwell_t = 0.0
 
 
 func _near_cell(p: Vector3, c: Vector2i) -> bool:
@@ -680,7 +764,7 @@ func breadcrumb() -> Array:
 	out.append([FolderTree.HOME_NAME, int(n.get("size", 0))])
 	for name in path:
 		at.append(name)
-		n = source.node_at(at)
+		n = source.node_at(at) if source != null else {}
 		out.append([name, int(n.get("size", 0))])
 	return out
 
@@ -751,6 +835,14 @@ func door_named(name: String) -> Dictionary:
 		if str(e["name"]) == name:
 			return e
 	return {}
+
+
+## Current doorway dwell prompt for the HUD ({"label", "share"} or {}).
+func door_prompt() -> Dictionary:
+	if _dwell_door == "" or _dwell_t <= 0.0:
+		return {}
+	var text := "$ exit" if _dwell_door == "exit" else ("$ cd .." if _dwell_door == ".." else "$ cd %s/" % _dwell_door)
+	return {"label": text, "share": clampf(_dwell_t / maxf(_dwell_need, 0.01), 0.0, 1.0)}
 
 
 static func going() -> bool:

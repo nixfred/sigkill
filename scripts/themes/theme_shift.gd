@@ -52,7 +52,8 @@ const DAEMONS_FIRST := 3
 const OWN_CONCEAL := [1, 1, 1, 2, 2, 2, 2]
 const LURKERS := [2, 2, 2, 3, 3, 3, 3]
 const AMBUSH_DAEMONS := 2
-const MOST_ENEMIES := 10
+const MOST_ENEMIES := 14
+const RESULTS_GUARD_S := 0.45
 ## A concealed lurker drifts round its home: this far, this fast (radians a second).
 const DRIFT_M := 1.6
 const DRIFT_TURN := 0.22
@@ -137,6 +138,12 @@ static func of(node: Node) -> ThemeShift:
 		if not m.is_queued_for_deletion():
 			return m as ThemeShift
 	return null
+
+
+## True when the theme shift is currently showing its end-of-run results card (for HUD / _engage coordination).
+static func showing_results(node: Node) -> bool:
+	var m := of(node)
+	return m != null and m.running and m.phase == "results"
 
 
 ## The mode as the next arena loads, from its first level.
@@ -255,6 +262,7 @@ func begin() -> bool:
 	_lines = VisorLines.new()
 	_lines.through_walls = true  # the box round a concealed one reads through walls, as its label does (W4)
 	add_child(_lines)
+	SettingsApply.ensure_buses()
 	_whoosh = AudioStreamPlayer.new()
 	_whoosh.name = "Tear"
 	_whoosh.stream = _tear_sound()
@@ -262,6 +270,7 @@ func begin() -> bool:
 	add_child(_whoosh)
 	while stats.size() <= level:
 		stats.append({"theme": run[stats.size()], "kills": 0, "caught": 0, "slipped": 0, "time": 0.0})
+	stats[level] = {"theme": run[level], "kills": 0, "caught": 0, "slipped": 0, "time": 0.0}
 	_spawn_fight()
 	_enter("fight")
 	_note("theme", "%s  (%s)" % [ThemeBook.name_of(theme), look_of(theme).palette.mode])
@@ -275,11 +284,8 @@ func end() -> void:
 	if not running:
 		return
 	running = false
-	for e in enemies:
-		var body = e["body"]
-		if is_instance_valid(body) and not body.is_queued_for_deletion():
-			body.queue_free()
-	enemies.clear()
+	_set_player_blocked(false)
+	_clear_enemies()
 	_release_parked()
 	if ice != null and is_instance_valid(ice) and "stand_down" in ice:
 		ice.stand_down = false
@@ -288,14 +294,53 @@ func end() -> void:
 	if director != null and is_instance_valid(director):
 		director.forget_brains()
 	_set_glow(0.0)
-	for node in [_hud, grade, _lines]:
+	if _whoosh != null and is_instance_valid(_whoosh):
+		_whoosh.stop()
+	for node in [_hud, grade, _lines, _whoosh]:
 		if node != null and is_instance_valid(node):
 			node.queue_free()
+	for child in get_children():
+		if is_instance_valid(child) and child.name.begins_with("ConcealMark"):
+			child.queue_free()
 	_hud = null
 	grade = null
 	_lines = null
+	_whoosh = null
 	clear()
 	ended.emit()
+
+
+func _clear_enemies() -> void:
+	for e in enemies:
+		var mark = e.get("mark")
+		if mark != null and is_instance_valid(mark):
+			mark.queue_free()
+		var body = e["body"]
+		if is_instance_valid(body) and not body.is_queued_for_deletion():
+			if director != null and is_instance_valid(director) and body.brain != null:
+				director.release_slot(body.brain)
+			body.queue_free()
+	enemies.clear()
+	_forget()
+
+
+func _prune_dead() -> void:
+	var live: Array = []
+	for e in enemies:
+		var body = e["body"]
+		if _standing(body):
+			live.append(e)
+		else:
+			var mark = e.get("mark")
+			if mark != null and is_instance_valid(mark):
+				mark.queue_free()
+			e["mark"] = null
+	enemies = live
+
+
+func _set_player_blocked(blocked: bool) -> void:
+	if player != null and is_instance_valid(player) and "input_blocked" in player:
+		player.input_blocked = blocked
 
 
 func _world() -> RuinsWorld:
@@ -322,22 +367,23 @@ func _spawn_fight() -> void:
 			_spawn_daemon(kinds[i], spots[at], "fight_%d" % i)
 			at += 1
 	for i in OWN_CONCEAL[mini(k, OWN_CONCEAL.size() - 1)]:
-		if at < spots.size() and enemies.size() < MOST_ENEMIES:
+		if at < spots.size() and fighting() + lurking() < MOST_ENEMIES:
 			_spawn_conceal(theme, spots[at], true, "own_%d" % i)
 			at += 1
 	var next := _next_id()
 	for i in LURKERS[mini(k, LURKERS.size() - 1)]:
-		if at < spots.size() and enemies.size() < MOST_ENEMIES:
+		if at < spots.size() and fighting() + lurking() < MOST_ENEMIES:
 			_spawn_conceal(next, spots[at], false, "lurk_%d" % i)
 			at += 1
 
 
 ## The ambush's extra: the arena's kind, out of the floor where the fight's started.
 func _spawn_ambush() -> void:
+	_prune_dead()
 	var spots := _spots()
 	var kinds := _kinds(AMBUSH_DAEMONS, "%s:%d:ambush" % [run[level], level])
 	for i in kinds.size():
-		if enemies.size() >= MOST_ENEMIES:
+		if fighting() + lurking() >= MOST_ENEMIES:
 			break
 		_spawn_daemon(kinds[i], spots[(i * 5 + 1) % maxi(spots.size(), 1)] if not spots.is_empty() else Vector3.ZERO, "ambush_%d" % i)
 
@@ -444,6 +490,8 @@ func _phase(e: Dictionary, out: bool) -> void:
 		return
 	e["phased"] = out
 	if out:
+		if body.brain != null and director != null and is_instance_valid(director):
+			director.release_slot(body.brain)
 		e["layer"] = body.collision_layer if int(body.collision_layer) != 0 else e.get("layer", 1)
 		body.collision_layer = 0
 		body.remove_from_group("targets")
@@ -470,14 +518,15 @@ func _forget() -> void:
 
 
 func _on_downed(dummy: Node3D) -> void:
-	if level >= stats.size():
-		return
-	var s: Dictionary = stats[level]
-	if dummy.has_meta(&"conceal"):
-		s["caught"] = int(s["caught"]) + 1
-		_note("caught", "caught a conceal (%s)" % ThemeBook.name_of(str(dummy.get_meta(&"conceal"))))
-	else:
-		s["kills"] = int(s["kills"]) + 1
+	if level < stats.size():
+		var s: Dictionary = stats[level]
+		if dummy.has_meta(&"conceal"):
+			s["caught"] = int(s["caught"]) + 1
+			_note("caught", "caught a conceal (%s)" % ThemeBook.name_of(str(dummy.get_meta(&"conceal"))))
+		else:
+			s["kills"] = int(s["kills"]) + 1
+	# Rebind enemies[] to a fresh array (never mutating in-place while callers iterate mode.enemies).
+	_prune_dead()
 
 
 # --- The level's parts. ---
@@ -551,25 +600,14 @@ func _step_shift(delta: float) -> void:
 			world.set_register(str(ThemeBook.WORLDS.get(next_theme, ThemeBook.WORLDS[ThemeBook.YOURS])["register"]), ThemeGrade.SHIFT_S, true)
 		if _whoosh != null and _whoosh.is_inside_tree():
 			_whoosh.play()
-	if not _woke and grade != null and grade.tear >= WAKE_AT:
-		_woke = true
-		for e in enemies:
-			if str(e["kind"]) != "conceal":
-				continue
-			var body = e["body"]
-			if not is_instance_valid(body) or not body.is_alive():
-				continue
-			var art = body.art_node()
-			if str(e["key"]) == next_theme:
-				art.set_shown(true)
-			elif bool(art.shown_wanted):
-				art.set_shown(false)
-				_phase(e, true)  # this theme's own conceal hides with it, at once out of reach
+	if not _woke and grade != null and (grade.tear >= WAKE_AT or (not grade.tearing() and grade.look == look_of(next_theme))):
+		_wake_shift()
 	if grade != null and grade.tearing():
 		var a := 1.0 if look_of(theme).light else 0.0
 		var b := 1.0 if look_of(next_theme).light else 0.0
 		_set_glow(lerpf(a, b, clampf(grade.tear, 0.0, 1.0)))
 	if grade != null and not grade.tearing() and grade.look == look_of(next_theme):
+		_wake_shift()
 		_set_glow(1.0 if look_of(next_theme).light else 0.0)
 		var from := theme
 		theme = next_theme
@@ -580,12 +618,32 @@ func _step_shift(delta: float) -> void:
 		_enter("ambush")
 
 
+func _wake_shift() -> void:
+	if _woke:
+		return
+	_woke = true
+	for e in enemies:
+		if str(e["kind"]) != "conceal":
+			continue
+		var body = e["body"]
+		if not is_instance_valid(body) or not body.is_alive():
+			continue
+		var art = body.art_node()
+		if str(e["key"]) == next_theme:
+			art.set_shown(true)
+		elif bool(art.shown_wanted):
+			art.set_shown(false)
+			_phase(e, true)  # this theme's own conceal hides with it, at once out of reach
+
+
 ## The level done: its slipped counted, then the next theme's own world (a reload behind the tear), or the results.
 func _level_done() -> void:
 	var s: Dictionary = stats[level]
 	s["slipped"] = lurking() + _concealed_standing()
 	_enter("out")
 	if level >= run.size() - 1:
+		_clear_enemies()
+		_set_player_blocked(true)
 		_enter("results")
 		_note("done", "theme shift complete")
 		return
@@ -611,6 +669,7 @@ func _set_outline(on: bool) -> void:
 	for e in enemies:
 		if str(e["kind"]) == "zombie" and is_instance_valid(e["body"]):
 			LightOutline.apply(e["body"].art_node(), on)
+	LightOutline.apply_viewmodel(player, on)
 
 
 ## Whether the zombies wear the light-theme outline now (the checks).
@@ -636,6 +695,7 @@ func _concealed_standing() -> int:
 func again() -> void:
 	if phase != "results":
 		return
+	_set_player_blocked(false)
 	level = 0
 	stats = []
 	_go("$ reset  # " + ThemeBook.slug_of(run[0]))
@@ -678,6 +738,8 @@ func _physics_process(delta: float) -> void:
 			return
 	if level < stats.size() and phase != "results":
 		stats[level]["time"] = float(stats[level]["time"]) + delta
+	if phase == "results":
+		_set_player_blocked(true)
 	_step_lurkers(delta)
 	match phase:
 		"fight":
@@ -718,8 +780,39 @@ func _process(delta: float) -> void:
 	_draw_visor()
 
 
+func _menu_open() -> bool:
+	var host := get_parent()
+	var hud = host.get_node_or_null("Hud") if host != null else null
+	if hud != null and hud.has_method("pause_menu"):
+		var m = hud.pause_menu()
+		return m != null and is_instance_valid(m) and m.has_method("is_open") and m.is_open()
+	return false
+
+
 func _unhandled_input(ev: InputEvent) -> void:
-	if running and phase == "results" and ev.is_action_pressed("ui_accept"):
+	if not running or phase != "results" or _menu_open() or ev.is_echo():
+		return
+	if ev.is_action_pressed("release_mouse") or (ev is InputEventJoypadButton and (ev as InputEventJoypadButton).pressed and (ev as InputEventJoypadButton).button_index == JOY_BUTTON_B):
+		get_viewport().set_input_as_handled()
+		if player != null and is_instance_valid(player) and player.has_signal("menu_requested"):
+			player.menu_requested.emit()
+		return
+	if ev is InputEventKey:
+		var k := ev as InputEventKey
+		var code := k.physical_keycode if k.physical_keycode != KEY_NONE else k.keycode
+		if code == KEY_SPACE:
+			return
+		if k.pressed and (code == KEY_ENTER or code == KEY_KP_ENTER):
+			get_viewport().set_input_as_handled()
+			again()
+		return
+	if ev is InputEventJoypadButton:
+		var jb := ev as InputEventJoypadButton
+		if jb.pressed and jb.button_index == JOY_BUTTON_A and _phase_t >= RESULTS_GUARD_S:
+			get_viewport().set_input_as_handled()
+			again()
+		return
+	if ev is InputEventAction and ev.is_action_pressed("ui_accept"):
 		get_viewport().set_input_as_handled()
 		again()
 

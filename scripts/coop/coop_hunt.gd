@@ -65,10 +65,12 @@ const DONE_S := 1.6
 const MAX_HEALTH := 100.0
 const BLEED_S := 25.0
 const REVIVE_M := 2.4
+const REVIVE_Y := 1.8
 const REVIVE_S := 2.6
 const REVIVE_DECAY := 0.8
 const REVIVE_HEALTH := 40.0
 const PROTECT_S := 1.5
+const RESULTS_GRACE_S := 0.45
 ## A hit's flash on a tile, seconds.
 const HURT_S := 0.35
 ## Where player 2 starts beside player 1.
@@ -97,6 +99,7 @@ var player2: Node3D = null
 var director: DaemonDirector = null
 var runner: MissionRunner = null
 var ice: Node = null
+var breakers: Node = null
 var rounds: Node = null
 var guide: Node = null
 var visor: Node = null
@@ -117,10 +120,16 @@ var _queue: Array = []
 var _queue_t := 0.0
 var _parked: Array = []
 var _sfx: AudioStreamPlayer = null
+var _sfx_pool: Array[AudioStreamPlayer] = []
+var _sfx_idx := 0
 var _coop_hud: CoopHud = null
 var _bodies: Array = [null, null, null]
+var _shot_hooks: Array = []
 var _visor_hud: Control = null
 var _visor_hud_parent: Node = null
+var _visor_hook: Callable = Callable()
+var _breakers: Node = null
+var _breakers_locked_was := false
 var _spots: Array = []
 var _tick_t := 0.0
 
@@ -187,6 +196,14 @@ func begin() -> bool:
 	_park_arena_daemons()
 	if ice != null and is_instance_valid(ice) and "stand_down" in ice:
 		ice.stand_down = true
+	_breakers = breakers if breakers != null and is_instance_valid(breakers) else BreakerDirector.of(self)
+	if _breakers != null and is_instance_valid(_breakers) and "locked" in _breakers:
+		_breakers_locked_was = bool(_breakers.locked)
+		_breakers.locked = true
+		if _breakers.has_method("refresh"):
+			_breakers.refresh()
+		elif _breakers.has_method("_mode_now"):
+			_breakers._mode_now()
 	if rounds != null and is_instance_valid(rounds) and rounds.has_method("hold"):
 		rounds.hold(true)
 	CoopInput.ensure()
@@ -196,27 +213,41 @@ func begin() -> bool:
 	add_child(screen)
 	screen.build(player, player2)
 	screen.moved.connect(_on_moved)
+	_shot_hooks.clear()
 	for seat: int in [1, 2]:
 		var body := CoopBody.new()
 		body.seat = seat
 		body.hue = CoopScreen.COLOR[seat]
 		body.hue_hi = CoopScreen.COLOR_HI[seat]
-		body.player = _seat(seat)
-		_seat(seat).add_child(body)
+		var p := _seat(seat)
+		body.player = p
+		p.add_child(body)
 		_bodies[seat] = body
+		if p.has_signal("shot_fired"):
+			var cb := Callable(body, "on_shot")
+			p.shot_fired.connect(cb)
+			_shot_hooks.append([p, cb])
 	_coop_hud = CoopHud.new()
 	_coop_hud.mode = self
 	add_child(_coop_hud)
 	if hud != null and is_instance_valid(hud) and hud.has_method("set_coop"):
 		hud.set_coop(true)
 	_take_visor_hud()
+	_hook_visor_layers()
 	if director != null and is_instance_valid(director):
 		director.coop = self
-	_sfx = AudioStreamPlayer.new()
-	_sfx.name = "CoopSound"
-	_sfx.bus = SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
-	_sfx.max_polyphony = 4
-	add_child(_sfx)
+	SettingsApply.ensure_buses()
+	_sfx_pool.clear()
+	_sfx_idx = 0
+	var bus: StringName = SettingsApply.bus_or_master(SettingsApply.EFFECTS)
+	for k in 4:
+		var sp := AudioStreamPlayer.new()
+		sp.name = "CoopSound%d" % k
+		sp.bus = bus
+		sp.max_polyphony = 1
+		add_child(sp)
+		_sfx_pool.append(sp)
+	_sfx = _sfx_pool[0]
 	_find_spots()
 	_start_run()
 	began.emit()
@@ -280,7 +311,18 @@ func end() -> void:
 ## Everything the mode changed outside itself, put back: player 1's seat, the visor's HUD, the HUD, the input map, the
 ## window's 3D view; player 2 and the tiles gone.
 func _let_go(leaving_tree: bool = false) -> void:
-	_give_visor_hud()
+	if not leaving_tree:
+		_give_visor_hud()
+	else:
+		_visor_hud = null
+		_visor_hud_parent = null
+	_unhook_visor_layers(leaving_tree)
+	for pair in _shot_hooks:
+		var p = pair[0]
+		var cb: Callable = pair[1]
+		if p != null and is_instance_valid(p) and p.has_signal("shot_fired") and p.shot_fired.is_connected(cb):
+			p.shot_fired.disconnect(cb)
+	_shot_hooks.clear()
 	if screen != null and is_instance_valid(screen):
 		screen.tear_down()
 	if player != null and is_instance_valid(player):
@@ -303,6 +345,14 @@ func _let_go(leaving_tree: bool = false) -> void:
 			player2.get_parent().remove_child(player2)
 		player2.queue_free()
 	player2 = null
+	if _breakers != null and is_instance_valid(_breakers) and "locked" in _breakers:
+		_breakers.locked = _breakers_locked_was
+		if not leaving_tree:
+			if _breakers.has_method("refresh"):
+				_breakers.refresh()
+			elif _breakers.has_method("_mode_now"):
+				_breakers._mode_now()
+	_breakers = null
 	if hud != null and is_instance_valid(hud) and hud.has_method("set_coop"):
 		hud.set_coop(false)
 	if director != null and is_instance_valid(director) and director.coop == self:
@@ -312,8 +362,12 @@ func _let_go(leaving_tree: bool = false) -> void:
 		screen.queue_free()
 	if _coop_hud != null and is_instance_valid(_coop_hud):
 		_coop_hud.queue_free()
-	if _sfx != null and is_instance_valid(_sfx):
-		_sfx.queue_free()
+	for sp in _sfx_pool:
+		if sp != null and is_instance_valid(sp):
+			sp.stop()
+			sp.queue_free()
+	_sfx_pool.clear()
+	_sfx_idx = 0
 	screen = null
 	_coop_hud = null
 	_sfx = null
@@ -460,8 +514,11 @@ func _all_back() -> void:
 		life["revive"] = 0.0
 		life["protect"] = PROTECT_S
 		var p := _seat(seat)
-		if p != null and is_instance_valid(p) and p.get("alive") == false:
-			p.set_alive(true)
+		if p != null and is_instance_valid(p):
+			if p.get("alive") == false:
+				p.set_alive(true)
+			if p.has_method("refill_weapons"):
+				p.refill_weapons()
 		var body = _bodies[seat]
 		if body != null and is_instance_valid(body):
 			body.visible = true
@@ -694,6 +751,11 @@ func _step_boss() -> void:
 		art.set("heat", lerpf(1.0, 0.55, left))
 
 
+## True when two world positions are within horizontal AND vertical revive reach (never through floors).
+static func within_revive(a: Vector3, b: Vector3) -> bool:
+	return _flat(a).distance_to(_flat(b)) <= REVIVE_M and absf(a.y - b.y) <= REVIVE_Y
+
+
 func _step_lives(delta: float) -> void:
 	for seat: int in [1, 2]:
 		var life: Dictionary = lives[seat]
@@ -702,12 +764,11 @@ func _step_lives(delta: float) -> void:
 		life["protect"] = maxf(float(life["protect"]) - delta, 0.0)
 		life["hurt"] = maxf(float(life["hurt"]) - delta, 0.0)
 		var p := _seat(seat)
+		var partner: int = 3 - seat
+		var q := _seat(partner)
 		var st := str(life["state"])
-		if st == "down" and phase != "results":
-			life["bleed"] = float(life["bleed"]) - delta
-			var partner: int = 3 - seat
-			var q := _seat(partner)
-			var near := up(partner) and p != null and q != null and is_instance_valid(p) and is_instance_valid(q) and _flat(p.global_position).distance_to(_flat(q.global_position)) <= REVIVE_M
+		if st == "down" and not (phase in ["results", "wiped", "done"]):
+			var near := up(partner) and p != null and q != null and is_instance_valid(p) and is_instance_valid(q) and within_revive(p.global_position, q.global_position)
 			if near:
 				life["revive"] = minf(float(life["revive"]) + delta / REVIVE_S, 1.0)
 				_tick_t -= delta
@@ -715,6 +776,7 @@ func _step_lives(delta: float) -> void:
 					_tick_t = 0.32
 					_play("tick")
 			else:
+				life["bleed"] = float(life["bleed"]) - delta
 				life["revive"] = maxf(float(life["revive"]) - delta * REVIVE_DECAY, 0.0)
 			if float(life["revive"]) >= 1.0:
 				revive(seat, partner)
@@ -730,6 +792,11 @@ func _step_lives(delta: float) -> void:
 		if body != null and is_instance_valid(body):
 			body.slump = float(life["slump"])
 			body.revive = float(life["revive"])
+			body.health_share = clampf(float(life.get("health", 0.0)) / MAX_HEALTH, 0.0, 1.0)
+			if p != null and q != null and is_instance_valid(p) and is_instance_valid(q):
+				body.partner_dist = p.global_position.distance_to(q.global_position)
+			else:
+				body.partner_dist = 99.0
 
 
 static func _flat(v: Vector3) -> Vector2:
@@ -769,23 +836,55 @@ func _on_moved(seat: int, what: String) -> void:
 	_play("flip" if what == "flip" else what)
 
 
-## Plays the run again (the results card's Enter): everyone back at the start, full.
+## Plays the run again (the results card's Enter): everyone back at the start, full, weapons refilled.
 func again() -> void:
 	if phase != "results":
 		return
 	var spawn := get_parent().get_node_or_null("Arena/Spawns/S1") as Node3D
 	if spawn != null:
 		player.respawn_at(spawn.global_position)
-		player2.respawn_at(spawn.global_position + player.global_basis * P2_OFFSET)
+		var p2_pos := _safe_partner_spawn(spawn)
+		player2.respawn_at(p2_pos)
+	for seat: int in [1, 2]:
+		var p := _seat(seat)
+		if p != null and is_instance_valid(p):
+			if p.has_method("refill_weapons"):
+				p.refill_weapons()
+			if p.has_method("reset_meter"):
+				p.reset_meter()
 	_all_back()
 	_start_run()
 	_note("again", "again")
 
 
+func _safe_partner_spawn(spawn: Node3D) -> Vector3:
+	var space := get_world_3d().direct_space_state if get_world_3d() != null else null
+	var offsets := [P2_OFFSET, Vector3(-P2_OFFSET.x, 0.0, P2_OFFSET.z), Vector3(0.0, 0.0, 2.0), Vector3(0.0, 0.0, -2.0)]
+	for off in offsets:
+		var cand: Vector3 = spawn.global_position + spawn.global_basis * (off as Vector3)
+		if space == null:
+			return cand
+		var q := PhysicsPointQueryParameters3D.new()
+		q.position = cand + Vector3.UP * 0.4
+		q.collision_mask = 1
+		var rq := PhysicsRayQueryParameters3D.create(spawn.global_position + Vector3.UP * 0.4, cand + Vector3.UP * 0.4, 1)
+		if space.intersect_point(q, 1).is_empty() and space.intersect_ray(rq).is_empty():
+			return cand
+	return spawn.global_position + spawn.global_basis * P2_OFFSET
+
+
 func _unhandled_input(ev: InputEvent) -> void:
-	if running and phase == "results" and ev.is_action_pressed("ui_accept"):
+	if not running or phase != "results" or ev.is_echo() or not ev.is_action_pressed("ui_accept"):
+		return
+	if get_tree() != null and get_tree().paused:
+		return
+	if player != null and is_instance_valid(player) and player.get("input_blocked") == true:
+		return
+	if not (ev is InputEventAction) and _phase_t < RESULTS_GRACE_S:
+		return
+	if get_viewport() != null:
 		get_viewport().set_input_as_handled()
-		again()
+	again()
 
 
 func _enter(next: String) -> void:
@@ -794,10 +893,27 @@ func _enter(next: String) -> void:
 
 
 func _play(id: String) -> void:
-	if _sfx == null or not _sfx.is_inside_tree():
+	if _sfx_pool.is_empty():
 		return
-	_sfx.stream = CoopSound.of(id)
-	_sfx.play()
+	var pick: AudioStreamPlayer = null
+	for sp in _sfx_pool:
+		if is_instance_valid(sp) and sp.is_inside_tree() and not sp.playing:
+			pick = sp
+			break
+	if pick == null:
+		for k in _sfx_pool.size():
+			var idx := (_sfx_idx + k) % _sfx_pool.size()
+			var sp := _sfx_pool[idx]
+			if is_instance_valid(sp) and sp.is_inside_tree():
+				pick = sp
+				_sfx_idx = (idx + 1) % _sfx_pool.size()
+				break
+	if pick == null:
+		return
+	if pick.playing:
+		pick.stop()
+	pick.stream = CoopSound.of(id)
+	pick.play()
 
 
 func _note(kind: String, text: String) -> void:
@@ -864,13 +980,26 @@ func _give_visor_hud() -> void:
 	_visor_hud_parent = null
 
 
-func _process(_delta: float) -> void:
-	if not running or screen == null:
+func _hook_visor_layers() -> void:
+	if visor == null or not is_instance_valid(visor):
 		return
-	# The visor's lines only in player 1's tile.
-	if visor != null and is_instance_valid(visor):
-		for child in visor.get_children():
+	for child in visor.get_children():
+		CoopScreen.set_layers(child, CoopScreen.VISOR)
+	_visor_hook = func(child: Node) -> void:
+		if running and child != null and is_instance_valid(child):
 			CoopScreen.set_layers(child, CoopScreen.VISOR)
+	if not visor.child_entered_tree.is_connected(_visor_hook):
+		visor.child_entered_tree.connect(_visor_hook)
+
+
+func _unhook_visor_layers(leaving_tree: bool) -> void:
+	if visor != null and is_instance_valid(visor):
+		if _visor_hook.is_valid() and visor.child_entered_tree.is_connected(_visor_hook):
+			visor.child_entered_tree.disconnect(_visor_hook)
+		if not leaving_tree:
+			for child in visor.get_children():
+				CoopScreen.set_layers(child, 1)
+	_visor_hook = Callable()
 
 
 # --- The arena's own daemons. ---
@@ -913,10 +1042,11 @@ func _park_arena_daemons() -> void:
 
 func _release_parked() -> void:
 	for entry in _parked:
-		var dummy: Node3D = entry[0]
-		if not is_instance_valid(dummy) or not is_instance_valid(entry[1]):
+		var dummy = entry[0]
+		var home = entry[1]
+		if not is_instance_valid(dummy) or not is_instance_valid(home):
 			continue
-		dummy.reparent(entry[1])
+		dummy.reparent(home)
 		dummy.collision_layer = entry[2]
 		dummy.visible = true
 		dummy.process_mode = Node.PROCESS_MODE_INHERIT

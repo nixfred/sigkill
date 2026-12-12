@@ -37,8 +37,8 @@ const NODE_NAME := "DaemonDirector"
 const TUNING_PATH := "res://resources/daemon_ai.tres"
 const TARGET_GROUP := &"targets"
 enum Mode { REST, RUN, FOLLOW }
-## The bolts in flight at most, arena-wide: a fixed pool.
-const BOLTS := 8
+## The bolts in flight at most, arena-wide: a fixed pool (sized for concurrent boss volleys and zombies).
+const BOLTS := 20
 ## The level: what blocks sight, steps and bolts.
 const LEVEL_MASK := 1
 ## A player's body round its middle, for a bolt passing it.
@@ -120,6 +120,7 @@ func _notification(what: int) -> void:
 func _physics_process(delta: float) -> void:
 	_clock += delta
 	_mode_now()
+	_prune_slots()
 	for brain in brains():
 		match mode:
 			Mode.RUN:
@@ -144,6 +145,7 @@ func brains() -> Array:
 ## The brains are looked for again at the next step (C37): a mission's daemon climbed out of a vent.
 func forget_brains() -> void:
 	_brains = []
+	_prune_slots()
 
 
 func _all_valid() -> bool:
@@ -195,6 +197,8 @@ func _mode_now() -> void:
 		# or ending (hosting is as RUN as alone is), none of them lands anything now (Codex review).
 		for bolt in _bolts:
 			bolt.stop()
+		if mode != Mode.RUN:
+			_clear_slots()
 
 
 func _online() -> bool:
@@ -275,6 +279,20 @@ func frozen(id: int) -> bool:
 	return _player_up() and player.sigstop != null and player.sigstop.is_on()
 
 
+## True while any player's SIGSTOP is active (used for un-targeted lash bolts online).
+func any_frozen() -> bool:
+	if _online():
+		if session.combat == null:
+			return false
+		for pid in session.players:
+			if session.combat.sigstop_on(pid):
+				return true
+		return false
+	if _coop_on():
+		return false
+	return _player_up() and player.sigstop != null and player.sigstop.is_on()
+
+
 ## The nearest hunted player in sight of `eye`, whatever the range (a daemon roused by a shot), never
 ## a cloaked one (I2); 0 for none.
 func nearest_prey(_from: Vector3, eye: Vector3) -> int:
@@ -325,7 +343,10 @@ func _player_up() -> bool:
 
 ## A slot for `brain` to attack player `id`, under the cap; false when the cap is full.
 func take_slot(brain: DaemonBrain, id: int) -> bool:
+	_prune_slots()
 	release_slot(brain)
+	if not _slot_valid(brain):
+		return false
 	var holders: Array = _slots.get(id, [])
 	if holders.size() >= tuning.max_attackers:
 		return false
@@ -335,13 +356,58 @@ func take_slot(brain: DaemonBrain, id: int) -> bool:
 
 
 func release_slot(brain: DaemonBrain) -> void:
-	for id in _slots:
-		(_slots[id] as Array).erase(brain)
+	if brain != null:
+		brain.holds_slot = false
+	for id in _slots.keys():
+		var holders: Array = _slots[id]
+		holders.erase(brain)
+		if holders.is_empty():
+			_slots.erase(id)
 
 
 ## How many daemons hold a slot on player `id` now.
 func attackers(id: int) -> int:
+	_prune_slots()
 	return (_slots.get(id, []) as Array).size()
+
+
+func _slot_valid(brain) -> bool:
+	if brain == null or not is_instance_valid(brain.dummy):
+		return false
+	var dummy: Node = brain.dummy
+	if dummy.is_queued_for_deletion():
+		return false
+	if brain.state == DaemonBrain.State.DOWN or brain.dormant:
+		return false
+	if dummy.has_method("is_alive"):
+		if not dummy.is_inside_tree() or not dummy.is_alive():
+			return false
+		if not dummy.is_in_group(TARGET_GROUP) and not dummy.is_in_group(IceDirector.PIECES):
+			return false
+	return true
+
+
+func _prune_slots() -> void:
+	for id in _slots.keys():
+		var holders: Array = _slots[id]
+		var kept: Array = []
+		for brain in holders:
+			if _slot_valid(brain):
+				kept.append(brain)
+			elif brain != null:
+				brain.holds_slot = false
+		if kept.is_empty():
+			_slots.erase(id)
+		else:
+			_slots[id] = kept
+
+
+func _clear_slots() -> void:
+	for id in _slots.keys():
+		for brain in _slots[id]:
+			if brain != null:
+				brain.holds_slot = false
+	_slots.clear()
 
 
 # --- Landing it. ---

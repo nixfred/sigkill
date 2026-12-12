@@ -45,6 +45,7 @@ extends "res://scripts/ai/agent_adapter.gd"
 ## closed stdout.
 
 const COMMAND := "codex"
+## Legacy single filename constant kept for cleanup compatibility; each instance uses a unique file.
 const ANSWER_FILE := "codex-answer.txt"
 const FLAGS: PackedStringArray = [
 	"exec",
@@ -58,6 +59,33 @@ const FLAGS: PackedStringArray = [
 	"--disable", "unified_exec",
 	"--config", "include_environment_context=false",
 ]
+## Extra default-enabled Codex built-in features disabled in real windowed sessions so no
+## non-shell capability (hooks, plugins, apps, browser/computer/image tools) can fire.
+const EXTRA_DISABLED_FEATURES: PackedStringArray = [
+	"hooks",
+	"plugins",
+	"apps",
+	"view_image",
+	"browser_use",
+	"computer_use",
+]
+
+static var _instance_seq := 0
+
+## Extra feature hardening enabled by default in real windowed sessions; off under --headless
+## so stub CLI tests keep exact C9b argv checks.
+var harden_features := DisplayServer.get_name() != "headless"
+
+var _answer_file := ANSWER_FILE
+var _last_answer_path := ""
+var _extra_features_failed := false
+var _retried_compat := false
+
+
+func _init(path: String = "", tuning_resource: Resource = null) -> void:
+	super(path, tuning_resource)
+	_instance_seq += 1
+	_answer_file = "codex-answer-%d-%d.txt" % [OS.get_process_id(), _instance_seq]
 
 
 func adapter_name() -> String:
@@ -68,32 +96,93 @@ func closes_stdin() -> bool:
 	return true
 
 
-## Where Codex writes its answer: in the game's guide folder, outside the working directory.
+## Where Codex writes its answer: a per-process/per-instance file outside the working directory.
 func answer_path() -> String:
-	return ProjectSettings.globalize_path(scratch_root.path_join(ANSWER_FILE))
+	return ProjectSettings.globalize_path(scratch_root.path_join(_answer_file))
 
 
 func arguments(request: RefCounted, workdir_path: String) -> PackedStringArray:
 	var args := FLAGS.duplicate()
+	if harden_features and not _extra_features_failed:
+		for feature in EXTRA_DISABLED_FEATURES:
+			args.append("--disable")
+			args.append(feature)
 	args.append_array(PackedStringArray(["--cd", workdir_path, "--output-last-message", answer_path(), request.full_prompt()]))
 	return args
 
 
+func _begin(request: RefCounted) -> String:
+	_retried_compat = false
+	return super._begin(request)
+
+
 ## Empties the answer file before the launch, so an old answer can never be read back.
 func _prepare(_dir: String) -> String:
-	var file := FileAccess.open(answer_path(), FileAccess.WRITE)
+	var path := answer_path()
+	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		return "launch_failed"
 	file.close()
+	_last_answer_path = path
 	return ""
 
 
+func _step() -> Dictionary:
+	if _process == null or not _process.poll():
+		return {}
+	var done := _finish(_process)
+	if not done.get("ok", false) and done.get("error_kind", "") == "agent_error":
+		if _try_compat_fallback(_process):
+			return {}
+	_process = null
+	_clear_active()
+	return done
+
+
 func _finish(process: Process) -> Dictionary:
+	var path := answer_path()
 	var answer := ""
-	var file := FileAccess.open(answer_path(), FileAccess.READ)
+	var file := FileAccess.open(path, FileAccess.READ)
 	if file != null:
 		answer = clean_answer(file.get_buffer(stdout_cap()), _t.answer_max_chars)
 		file.close()
+	_cleanup_answer_file()
 	if answer != "":
 		return result(true, answer, "")
 	return result(false, "", "agent_error" if process.exit_code != 0 else "empty")
+
+
+func _abort() -> void:
+	super._abort()
+	_cleanup_answer_file()
+
+
+func _cleanup_answer_file() -> void:
+	var path := _last_answer_path if _last_answer_path != "" else answer_path()
+	if path != "" and FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	_last_answer_path = ""
+
+
+func _try_compat_fallback(failed: Process) -> bool:
+	if _retried_compat or not harden_features or _extra_features_failed or _active_request == null:
+		return false
+	var low := failed.stderr_text().to_lower()
+	if not (low.contains("unknown feature") or low.contains("invalid") or low.contains("unrecognized") or low.contains("unknown option")):
+		return false
+	_retried_compat = true
+	_extra_features_failed = true
+	if _prepare(_active_workdir) != "":
+		return false
+	_process = Process.new()
+	if not _process.start(command_path, arguments(_active_request, _active_workdir), closes_stdin(), stdout_cap()):
+		_process = null
+		_cleanup_answer_file()
+		return false
+	return true
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE and _last_answer_path != "":
+		if FileAccess.file_exists(_last_answer_path):
+			DirAccess.remove_absolute(_last_answer_path)

@@ -23,7 +23,7 @@ void fragment() {
 	float k = res.y / 1080.0;
 	vec2 from_mid = uv - 0.5;
 	vec3 rgb;
-	if (aberration_px > 0.0) {
+	if (aberration_px > 0.0001) {
 		// In units of the screen's height, so the pull is round; it grows with the square of the
 		// distance from the middle: none at the crosshair, aberration_px at a 16:9 corner.
 		vec2 d = from_mid * vec2(res.x / res.y, 1.0);
@@ -35,12 +35,20 @@ void fragment() {
 		rgb = texture(screen_texture, uv).rgb;
 	}
 	if (scanline_dark > 0.0) {
-		float line = 0.5 + 0.5 * cos(FRAGCOORD.y / max(scanline_px * k, 1.0) * TAU);
-		rgb *= 1.0 - scanline_dark * line;
-		// A faint aperture grille: the three stripes of a CRT's phosphor mask.
-		int stripe = int(mod(floor(FRAGCOORD.x / max(k, 1.0)), 3.0));
-		vec3 mask = vec3(stripe == 0 ? 1.0 : 1.0 - grille, stripe == 1 ? 1.0 : 1.0 - grille, stripe == 2 ? 1.0 : 1.0 - grille);
-		rgb *= mask * (1.0 + grille * 0.5);
+		// Integer-quantized, pixel-center phase-aligned scanline period: crisp rows at 540p, 720p,
+		// 1080p, 1440p and 1600p with zero Nyquist half-pixel cancellation or Moire beating.
+		float pitch = max(round(scanline_px * k), 2.0);
+		float phase = fract((FRAGCOORD.y - 0.5) / pitch);
+		float line = sin(phase * PI);
+		float comp = 1.0 / max(1.0 - 0.5 * scanline_dark, 0.5);
+		rgb *= (1.0 - scanline_dark * line) * comp;
+		// A faint horizontal RGB aperture grille at high resolution (>= 1280px wide).
+		if (grille > 0.0 && res.x >= 1280.0) {
+			float sub_px = max(round(k), 1.0);
+			int stripe = int(mod(floor((FRAGCOORD.x - 0.5) / sub_px), 3.0));
+			vec3 mask = vec3(stripe == 0 ? 1.0 : 1.0 - grille, stripe == 1 ? 1.0 : 1.0 - grille, stripe == 2 ? 1.0 : 1.0 - grille);
+			rgb *= mask * (1.0 + grille * 0.5);
+		}
 		float edge = dot(from_mid, from_mid) * 2.0;
 		rgb *= 1.0 - vignette * edge * edge;
 	}

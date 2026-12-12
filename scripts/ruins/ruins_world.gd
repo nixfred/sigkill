@@ -32,11 +32,12 @@ const LIGHT_SHADER := preload("res://shaders/ruins_light.gdshader")
 const FLOOR_SHADER := preload("res://shaders/ruins_floor.gdshader")
 const HAZE_SHADER := preload("res://shaders/ruins_haze.gdshader")
 const WATER_SHADER := preload("res://shaders/ruins_water.gdshader")
+const CORE_SHADER := preload("res://shaders/ruins_core.gdshader")
 
 const GROUP := &"ruins_world"
 const NODE_NAME := "Ruins"
 ## Bumped whenever the pieces or the build change, so a kept build is never reused for a different one.
-const BUILD_VERSION := 4
+const BUILD_VERSION := 5
 const CHUNK_M := 16.0
 ## Seconds a register shift takes.
 const SHIFT_S := 1.4
@@ -140,7 +141,7 @@ var _shell_t := -1.0
 var _shell_power := 0.0
 var _water: MeshInstance3D = null
 var _water_mat: ShaderMaterial = null
-var _core_mat: StandardMaterial3D = null
+var _core_mat: ShaderMaterial = null
 var _core_lamp: OmniLight3D = null
 ## The materials dressed in a palette (M6), once a run each, shared by every set with it.
 static var _palette_materials := {}
@@ -183,6 +184,11 @@ func _ready() -> void:
 	_show()
 	_spark_rng.seed = ruins.seed
 	set_register(ruins.register, 0.0)
+
+
+func _exit_tree() -> void:
+	_hush_left = 0.0
+	ArenaArt.hold_clock(0.0)
 
 
 ## Sets made at play (W2, the filesystem map's rooms, ids "fs_..."): only the last MADE_KEPT builds are kept, so walking a
@@ -312,7 +318,9 @@ func _push() -> void:
 		environment.fog_density = env["fog_density"]
 		environment.fog_depth_end = env["fog_end"]
 		environment.ambient_light_color = env["ambient"]
-		environment.ambient_light_energy = env["ambient_energy"]
+		var amb_energy: float = float(env["ambient_energy"])
+		environment.set_meta(&"blackout_ambient", amb_energy)
+		environment.ambient_light_energy = amb_energy * ArenaArt.light_level
 		if environment.sky != null and environment.sky.sky_material is ShaderMaterial:
 			var sky := environment.sky.sky_material as ShaderMaterial
 			sky.set_shader_parameter("horizon_color", env["horizon"])
@@ -342,8 +350,10 @@ func _push_lamps() -> void:
 	for lamp in _lamps:
 		var light: OmniLight3D = lamp["light"]
 		var col := _slot_colour(lamp["slot"], s)
+		var base: float = lamp["energy"] * (1.0 - 0.75 * s.x * float(lamp["slot"] == RuinsPieces.Slot.SIGN_A or lamp["slot"] == RuinsPieces.Slot.SIGN_B))
+		lamp["base_energy"] = base
 		light.light_color = col
-		light.light_energy = lamp["energy"] * (1.0 - 0.75 * s.x * float(lamp["slot"] == RuinsPieces.Slot.SIGN_A or lamp["slot"] == RuinsPieces.Slot.SIGN_B)) * ArenaArt.light_level
+		light.light_energy = base * ArenaArt.light_level
 	_push_water()
 
 
@@ -354,20 +364,22 @@ func _slot_colour(slot: int, s: Vector3) -> Color:
 	return Color(a.r * s.x + b.r * s.y + c.r * s.z, a.g * s.x + b.g * s.y + c.g * s.z, a.b * s.x + b.b * s.y + c.b * s.z)
 
 
-## The water's lamps (M6): the brightest of the district's, their places, colours and energies, so its surface holds
-## their light; pushed whenever the lamps change.
+## The water's lamps (M6): the brightest of the district's, their places, linear colours and base energies, so its
+## surface holds their light and blackout dims it smoothly without popping; pushed whenever the lamps change.
 func _push_water() -> void:
 	if _water_mat == null:
 		return
-	var lit: Array = _lamps.filter(func(l): return (l["light"] as OmniLight3D).light_energy > 0.5)
-	lit.sort_custom(func(a, b): return (a["light"] as OmniLight3D).light_energy > (b["light"] as OmniLight3D).light_energy)
+	var lit: Array = _lamps.filter(func(l): return float(l.get("base_energy", (l["light"] as OmniLight3D).light_energy)) > 0.5)
+	lit.sort_custom(func(a, b): return float(a.get("base_energy", (a["light"] as OmniLight3D).light_energy)) > float(b.get("base_energy", (b["light"] as OmniLight3D).light_energy)))
 	var at := PackedVector4Array()
 	var colours := PackedVector4Array()
 	for i in mini(lit.size(), WATER_LAMPS):
 		var light: OmniLight3D = lit[i]["light"]
 		var p := light.global_position
-		at.append(Vector4(p.x, p.y, p.z, light.light_energy))
-		colours.append(Vector4(light.light_color.r, light.light_color.g, light.light_color.b, 1.0))
+		var energy := float(lit[i].get("base_energy", light.light_energy))
+		var lin := light.light_color.srgb_to_linear()
+		at.append(Vector4(p.x, p.y, p.z, energy))
+		colours.append(Vector4(lin.r, lin.g, lin.b, 1.0))
 	while at.size() < WATER_LAMPS:
 		at.append(Vector4.ZERO)
 		colours.append(Vector4.ZERO)
@@ -583,7 +595,7 @@ func _build() -> Dictionary:
 		triangles += int(out["shell"]["triangles"])  # the shell's own mesh (M6)
 		surfaces += 2
 	if out.has("water"):
-		triangles += 2  # the water (M6): one quad
+		triangles += int(out["water"]["triangles"])
 		surfaces += 1
 	if out.has("core"):
 		triangles += 2
@@ -687,15 +699,75 @@ func _build_shell(rng: RandomNumberGenerator, out: Dictionary) -> void:
 	out["shell"] = {"mesh": mesh, "lamp": lamp, "screen": screen, "triangles": (kit.count(b["body"]) + kit.count(b["light"])) / 3}
 
 
-## The water (M6), when the set has it: one plane under the lowest floor, as wide as the void, its own shader.
+## The water (M6), when the set has it: a watertight tensor-product grid under the lowest floor, denser across the
+## playable district so swells resolve cleanly and cut out around any breach shaft/pocket below the water surface.
 func _build_water(out: Dictionary) -> void:
 	if ruins.water <= 0.0:
 		return
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(WATER_SIZE, WATER_SIZE)
-	plane.subdivide_width = 24
-	plane.subdivide_depth = 24
-	out["water"] = {"mesh": plane, "y": layout.floor_y(layout.exit_cell) - ruins.water}
+	var wy := layout.floor_y(layout.exit_cell) - ruins.water
+	var half := WATER_SIZE * 0.5
+	var has_cut := false
+	var cut_min := Vector2.ZERO
+	var cut_max := Vector2.ZERO
+	if not layout.pocket.is_empty():
+		var deck: Vector3 = layout.pocket["center"]
+		if wy > deck.y - 0.5:
+			has_cut = true
+			var ph := RuinsLayout.POCKET_M * 0.5 + 1.0
+			cut_min = Vector2(deck.x - ph, deck.z - ph)
+			cut_max = Vector2(deck.x + ph, deck.z + ph)
+			if layout.breach_cell != Vector2i(-1, -1):
+				var bc := layout.center(layout.breach_cell)
+				var bh := RuinsLayout.BREACH_OPENING * 0.5 + 1.0
+				cut_min = Vector2(minf(cut_min.x, bc.x - bh), minf(cut_min.y, bc.z - bh))
+				cut_max = Vector2(maxf(cut_max.x, bc.x + bh), maxf(cut_max.y, bc.z + bh))
+	var raw_x: Array[float] = [-half, -240.0, -140.0, 140.0, 240.0, half]
+	var raw_z: Array[float] = [-half, -240.0, -140.0, 140.0, 240.0, half]
+	const INNER := 80.0
+	const STEPS := 48
+	for i in STEPS + 1:
+		var v := lerpf(-INNER, INNER, float(i) / float(STEPS))
+		raw_x.append(v)
+		raw_z.append(v)
+	if has_cut:
+		raw_x.append(cut_min.x)
+		raw_x.append(cut_max.x)
+		raw_z.append(cut_min.y)
+		raw_z.append(cut_max.y)
+	var xs := _water_stops(raw_x)
+	var zs := _water_stops(raw_z)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var tris := 0
+	for iz in zs.size() - 1:
+		var z0 := zs[iz]
+		var z1 := zs[iz + 1]
+		var cz := (z0 + z1) * 0.5
+		for ix in xs.size() - 1:
+			var x0 := xs[ix]
+			var x1 := xs[ix + 1]
+			var cx := (x0 + x1) * 0.5
+			if has_cut and cx > cut_min.x and cx < cut_max.x and cz > cut_min.y and cz < cut_max.y:
+				continue
+			var p00 := Vector3(x0, 0.0, z0)
+			var p10 := Vector3(x1, 0.0, z0)
+			var p11 := Vector3(x1, 0.0, z1)
+			var p01 := Vector3(x0, 0.0, z1)
+			for p in [p00, p10, p11, p00, p11, p01]:
+				st.set_normal(Vector3.UP)
+				st.set_uv(Vector2(p.x / WATER_SIZE + 0.5, p.z / WATER_SIZE + 0.5))
+				st.add_vertex(p)
+			tris += 2
+	out["water"] = {"mesh": st.commit(), "y": wy, "triangles": tris}
+
+
+static func _water_stops(raw: Array[float]) -> PackedFloat32Array:
+	raw.sort()
+	var stops := PackedFloat32Array()
+	for v in raw:
+		if stops.is_empty() or v - stops[stops.size() - 1] > 0.05:
+			stops.append(v)
+	return stops
 
 
 ## The breach's pieces (C37), when the plan has one: the gangway out from the gate; the pocket's deck (its slabs on the
@@ -963,6 +1035,7 @@ func _show_water() -> void:
 	_water_mat.set_shader_parameter("deep_color", pal.get("water", Color(0.008, 0.012, 0.03)))
 	_water_mat.set_shader_parameter("rim_color", pal.get("water_rim", RuinsRegister.RAIN_INDIGO))
 	_water_mat.set_shader_parameter("glow_color", pal.get("water_glow", Color(0.0, 0.0, 0.0)))  # M7: a sea of heat
+	_water_mat.set_shader_parameter("lamps_undimmed", true)
 	_water.material_override = _water_mat
 	add_child(_water)
 	_push_water()
@@ -1080,16 +1153,20 @@ func _show_breach() -> void:
 	_hatch.position = layout.center(layout.breach_cell)
 	add_child(_hatch)
 	if _built.has("core"):
-		# The core's heat (M6): a red plane far under the deck and a red lamp, both dark until lit (light_remnant()).
+		# The core's heat (M6): a procedural convecting magma sea under the deck and a red lamp, both dark until lit (light_remnant()).
 		var glow := MeshInstance3D.new()
 		glow.name = "Core"
 		glow.mesh = _built["core"]["mesh"]
-		glow.position = _built["core"]["at"]
+		var core_at: Vector3 = _built["core"]["at"]
+		glow.position = core_at
 		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_core_mat = StandardMaterial3D.new()
-		_core_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_core_mat.albedo_color = Color(0.0, 0.0, 0.0)
-		_core_mat.disable_fog = false  # the heat fades into the deep's fog with distance: red near, the dark far
+		var core_world: Vector3 = global_transform * core_at
+		_core_mat = ShaderMaterial.new()
+		_core_mat.shader = CORE_SHADER
+		_core_mat.set_shader_parameter("core_color", Palette.CRIMSON)
+		_core_mat.set_shader_parameter("heat", 0.0)
+		_core_mat.set_shader_parameter("core_center", Vector2(core_world.x, core_world.z))
+		_core_mat.set_shader_parameter("core_radius", RuinsLayout.POCKET_M * 1.4)
 		glow.material_override = _core_mat
 		add_child(glow)
 		_core_lamp = OmniLight3D.new()
@@ -1210,12 +1287,14 @@ func _step_vault(delta: float) -> void:
 
 # --- The walkers' way (M2). ---
 
-## The way from `from` to `to` (world space) round the ruins for a walker (RuinsLayout.walk_route()), at `from`'s height.
+## The way from `from` to `to` (world space) round the ruins for a walker (RuinsLayout.walk_route()), keeping each
+## waypoint on its terrace's floor plus `from`'s lift over its own floor.
 func walk_route(from: Vector3, to: Vector3) -> PackedVector3Array:
 	var out := layout.walk_route(to_local(from), to_local(to)) if layout != null else PackedVector3Array()
+	var lift := from.y - floor_y_at(from)
 	for k in out.size():
 		out[k] = to_global(out[k])
-		out[k].y = from.y
+		out[k].y += lift
 	return out
 
 
@@ -1321,19 +1400,21 @@ func _step_remnant(delta: float) -> void:
 			on = 0.04
 	else:
 		on = 0.35 if dice < 0.015 else 1.0
+	if _core_mat != null:
+		# The core (M6): a slow swell of heat under the flicker, never quite steady.
+		var heat: float = on * (0.85 + 0.15 * sin(_remnant_t * 2.3))
+		_core_mat.set_shader_parameter("heat", heat)
+		if _core_lamp != null:
+			_core_lamp.light_energy = CORE_LAMP * heat * ArenaArt.light_level
+	if is_equal_approx(on, _remnant_power):
+		return
 	_remnant_power = on
 	if _remnant_light != null:
 		_remnant_light.set_shader_parameter("power", on)
-	if _core_mat != null:
-		# The core (M6): a slow swell of heat under the flicker, never quite steady.
-		var heat := on * (0.85 + 0.15 * sin(_remnant_t * 2.3))
-		_core_mat.albedo_color = Palette.HOSTILE_RED * (CORE_GLOW * heat)
-		if _core_lamp != null:
-			_core_lamp.light_energy = CORE_LAMP * heat * ArenaArt.light_level
-	for lamp in _lamps:
-		if lamp.get("remnant", false):
-			lamp["energy"] = 9.0 * on
-	_push_lamps()
+		for lamp in _lamps:
+			if lamp.get("remnant", false):
+				lamp["energy"] = 9.0 * on
+		_push_lamps()
 
 
 func _lamp(at: Vector3, slot: int, energy: float, reach: float) -> void:

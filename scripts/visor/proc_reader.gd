@@ -113,29 +113,47 @@ func _publish() -> void:
 	scans += 1
 
 
-## The numbered folders under the root (PIDs), at most MOST_PIDS: names only.
+## The numbered folders under the root (PIDs), at most MOST_PIDS: names only, ordered numerically so high-digit PIDs on
+## busy hosts are never starved by lexicographic truncation.
 func _list() -> PackedStringArray:
 	var out := PackedStringArray()
 	var dir := DirAccess.open(root)
 	if dir == null:
 		return out
+	var pids := PackedInt32Array()
 	for entry in dir.get_directories():
-		if entry.is_valid_int() and int(entry) > 0:
-			out.append(entry)
-			if out.size() >= MOST_PIDS:
-				break
+		if entry.is_valid_int():
+			var pid := int(entry)
+			if pid > 0:
+				pids.append(pid)
+	pids.sort()
+	if pids.size() <= MOST_PIDS:
+		for pid in pids:
+			out.append(str(pid))
+		return out
+	var low := MOST_PIDS / 2
+	var high := MOST_PIDS - low
+	for i in low:
+		out.append(str(pids[i]))
+	for i in range(pids.size() - high, pids.size()):
+		out.append(str(pids[i]))
 	return out
 
 
-## One process from its two files, or {} (gone, unreadable, a kernel thread).
+## One process from its two files, or {} (gone, unreadable, a kernel thread). A Linux zombie (state Z) has released its
+## address space so status omits VmRSS; keep it with mem_kb = 0 while still rejecting kernel threads.
 func _read_one(pid_name: String) -> Dictionary:
 	var stat := parse_stat(_small(root.path_join(pid_name).path_join(STAT)))
 	if stat.is_empty() or stat["pid"] != int(pid_name) or stat["ppid"] == KTHREADD or stat["pid"] == KTHREADD:
 		return {}
 	var status := _small(root.path_join(pid_name).path_join(STATUS))
+	if status == "":
+		return {}
 	var rss := parse_rss(status)
 	if rss < 0:
-		return {}
+		if stat["state"] != "Z":
+			return {}
+		rss = 0
 	return {"ppid": stat["ppid"], "comm": stat["comm"], "state": stat["state"], "ticks": stat["ticks"], "mem_kb": rss, "threads": parse_threads(status)}
 
 

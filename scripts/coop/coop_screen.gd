@@ -93,6 +93,8 @@ var _port: Array = [null, null, null]
 var _cam: Array = [null, null, null]
 var _mat: Array = [null, null, null]
 var _overlay: Array = [null, null, null]
+var _watched: Array = []
+var _ports_sized := false
 var _root_3d_was := false
 var _built := false
 
@@ -127,15 +129,6 @@ func build(p1: Node3D, p2: Node3D) -> void:
 	_chrome.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var world := get_viewport().find_world_3d()
 	for seat: int in [1, 2]:
-		var box := SubViewportContainer.new()
-		box.name = "Tile%d" % seat
-		box.stretch = true
-		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var mat := ShaderMaterial.new()
-		mat.shader = TileShader
-		mat.set_shader_parameter("tint", COLOR[seat])
-		box.material = mat
-		_views.add_child(box)
 		var port := SubViewport.new()
 		port.name = "View%d" % seat
 		port.world_3d = world
@@ -143,7 +136,18 @@ func build(p1: Node3D, p2: Node3D) -> void:
 		port.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		port.handle_input_locally = false
 		port.audio_listener_enable_3d = false  # the window's listener stays player 1's: one pair of speakers
-		box.add_child(port)
+		_views.add_child(port)
+		var box := TextureRect.new()
+		box.name = "Tile%d" % seat
+		box.texture = port.get_texture()
+		box.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		box.stretch_mode = TextureRect.STRETCH_SCALE
+		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var mat := ShaderMaterial.new()
+		mat.shader = TileShader
+		mat.set_shader_parameter("tint", COLOR[seat])
+		box.material = mat
+		_views.add_child(box)
 		var cam := Camera3D.new()
 		cam.name = "Eye%d" % seat
 		cam.cull_mask = cull_for(seat)
@@ -164,15 +168,27 @@ func build(p1: Node3D, p2: Node3D) -> void:
 	_root_3d_was = get_viewport().disable_3d
 	get_viewport().disable_3d = true
 	_built = true
-	_layout()
+	_ports_sized = false
+	_layout(true)
 	_follow()
 
 
-## The split comes down: the window's own 3D view back as it was, the tiles gone.
+## The split comes down: the window's own 3D view back as it was, layers put back, the tiles gone.
 func tear_down() -> void:
 	if not _built:
 		return
 	_built = false
+	for pair in _watched:
+		var n = pair[0]
+		var cb: Callable = pair[1]
+		if n != null and is_instance_valid(n) and n.child_entered_tree.is_connected(cb):
+			n.child_entered_tree.disconnect(cb)
+	_watched.clear()
+	var p1 = players[1] if players.size() > 1 else null
+	if p1 != null and is_instance_valid(p1):
+		var rig = p1.get_node_or_null("Head/Camera/ViewmodelRig")
+		if rig != null:
+			set_layers(rig, 1)
 	if is_inside_tree():
 		get_viewport().disable_3d = _root_3d_was
 	for node in [_views, _frame]:
@@ -194,7 +210,8 @@ static func cull_for(seat: int) -> int:
 	return mask
 
 
-## Every visual part of the player in `seat`'s held weapon models on that seat's weapon layer.
+## Every visual part of the player in `seat`'s held weapon models (and future Loadout swaps or muzzle flashes under
+## ViewmodelRig) kept on that seat's weapon layer so nothing leaks into the partner's camera.
 func _paint_layers(seat: int) -> void:
 	var p = players[seat]
 	if p == null or not is_instance_valid(p):
@@ -202,6 +219,26 @@ func _paint_layers(seat: int) -> void:
 	var rig = p.get_node_or_null("Head/Camera/ViewmodelRig")
 	if rig != null:
 		set_layers(rig, GUN[seat])
+		_watch_subtree(rig, GUN[seat])
+
+
+func _watch_subtree(node: Node, layers: int, depth: int = 0) -> void:
+	if node == null or not is_instance_valid(node) or depth > 2:
+		return
+	_watched = _watched.filter(func(pair): return pair[0] != null and is_instance_valid(pair[0]))
+	for pair in _watched:
+		if pair[0] == node:
+			return
+	var cb := func(child: Node) -> void:
+		if not _built or child == null or not is_instance_valid(child):
+			return
+		set_layers(child, layers)
+		if depth < 2:
+			_watch_subtree(child, layers, depth + 1)
+	node.child_entered_tree.connect(cb)
+	_watched.append([node, cb])
+	for child in node.get_children():
+		_watch_subtree(child, layers, depth + 1)
 
 
 ## `node` and everything under it drawn on `layers` alone.
@@ -383,12 +420,21 @@ static func _back_out(t: float) -> float:
 	return 1.0 + (c + 1.0) * u * u * u + c * u * u
 
 
-func _layout() -> void:
+func _layout(force_ports: bool = false) -> void:
+	var cur_screen := _screen()
+	var animating := _share_t < RESIZE_S or _blend_t < FLIP_S
+	var sync_ports := force_ports or not _ports_sized or not animating
 	for seat: int in [1, 2]:
 		var r := view_rect(seat)
-		var box: SubViewportContainer = _box[seat]
+		var clamped := r.size.round().max(Vector2(8, 8))
+		var box: TextureRect = _box[seat]
 		box.position = r.position.round()
-		box.size = r.size.round().max(Vector2(8, 8))
+		box.size = clamped
+		if sync_ports:
+			var port: SubViewport = _port[seat]
+			var target_i := Vector2i(int(clamped.x), int(clamped.y))
+			if port.size != target_i:
+				port.size = target_i
 		var o: Control = _overlay[seat]
 		o.position = box.position
 		o.size = box.size
@@ -399,11 +445,19 @@ func _layout() -> void:
 		mat.set_shader_parameter("clock", _clock)
 		var p = players[seat]
 		if p != null and is_instance_valid(p):
-			# The same zoom as the whole screen, over the tile's height: a bigger tile sees more.
-			p.view_tan = clampf(r.size.y / maxf(_screen().y, 1.0), 0.1, 1.0)
-			var tr := trade_for(share_of(seat, true))
+			# Side by side: same zoom as the whole screen over the tile's height (wider tile sees more horizontally).
+			# Stacked: scale vertical FOV smoothly with share (floor 0.48) so the smaller tile never collapses into a
+			# narrow ADS slit and the larger stacked tile still sees wider both vertically and horizontally.
+			var side_tan := clampf(r.size.y / maxf(cur_screen.y, 1.0), 0.1, 1.0)
+			var sh := share_of(seat, true)
+			var sh_u := clampf((sh - SHARE_LOW) / (SHARE_HIGH - SHARE_LOW), 0.0, 1.0)
+			var stack_tan := lerpf(0.48, 1.0, sh_u)
+			p.view_tan = lerpf(side_tan, stack_tan, _blend)
+			var tr := trade_for(sh)
 			p.aim_scale = tr["aim"]
 			p.steady_scale = tr["steady"]
+	if sync_ports:
+		_ports_sized = true
 
 
 ## Each tile's camera takes its player's: place and look (the shot jolt in it), field of view, the near and far planes.

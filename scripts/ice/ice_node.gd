@@ -75,6 +75,9 @@ var _look := 0.0
 var _dome: MeshInstance3D
 var _swell: AudioStreamPlayer3D
 var _burst: AudioStreamPlayer3D
+var _sound_state := -1
+var _swell_played := false
+var _burst_played := false
 
 
 func _ready() -> void:
@@ -108,6 +111,13 @@ func _ready() -> void:
 	_burst = _player(Sfx.ice_burst(BURST_HZ[kind], BURST_GAIN))
 
 
+func _exit_tree() -> void:
+	if _swell != null:
+		_swell.stop()
+	if _burst != null:
+		_burst.stop()
+
+
 func _prepare(a) -> void:  # untyped: the node's own art script
 	a.kind = kind
 
@@ -115,7 +125,7 @@ func _prepare(a) -> void:  # untyped: the node's own art script
 func _player(stream: AudioStream) -> AudioStreamPlayer3D:
 	var p := AudioStreamPlayer3D.new()
 	p.stream = stream
-	p.bus = SettingsApply.EFFECTS
+	p.bus = SettingsApply.bus_or_master(SettingsApply.EFFECTS)
 	p.position = Vector3(0.0, HEART_M, 0.0)
 	p.unit_size = 8.0
 	add_child(p)
@@ -311,6 +321,10 @@ func _enter(next: State) -> void:
 
 ## Its art's act, its dome and its sounds, from its state.
 func _show() -> void:
+	if state != _sound_state:
+		_sound_state = state
+		_swell_played = false
+		_burst_played = false
 	match state:
 		State.TELL:
 			var u := clampf(state_t / tell_s(), 0.0, 1.0)
@@ -318,7 +332,8 @@ func _show() -> void:
 			_dome.visible = true
 			_dome.set_instance_shader_parameter(&"warn", u)
 			_dome.set_instance_shader_parameter(&"burst", 0.0)
-			if not _swell.playing and u < 0.5:
+			if not _swell_played and not _swell.playing and u < 0.5:
+				_swell_played = true
 				_swell.play(u * tell_s())
 		State.FIELD:
 			var u := clampf(state_t / tuning.field_show_s, 0.0, 1.0)
@@ -328,7 +343,8 @@ func _show() -> void:
 			_dome.set_instance_shader_parameter(&"burst", 1.0 - u)
 			if _swell.playing:
 				_swell.stop()
-			if not _burst.playing and u < 0.3:
+			if not _burst_played and not _burst.playing and u < 0.3:
+				_burst_played = true
 				_burst.play()
 		_:
 			art.drive(DaemonArt.Act.IDLE)

@@ -36,9 +36,11 @@ const TuningScript = preload("res://scripts/abilities/sigstop_tuning.gd")
 const Meter = preload("res://scripts/abilities/sigstop_meter.gd")
 const Palette = preload("res://scripts/palette.gd")
 const LookShader = preload("res://shaders/sigstop_look.gdshader")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 const DEFAULT_TUNING_PATH := "res://resources/sigstop.tres"
-## Over the 3D world, under the HUD (layer 1).
-const LOOK_LAYER := 0
+## Over the 3D world, under ScreenPost (layer -1) and the HUD (layer 1) so radial blur runs pre-CRT.
+const LOOK_LAYER := -2
 
 ## A SigstopTuning; null for resources/sigstop.tres. Set before the node enters the tree.
 var tuning: Resource = null
@@ -60,6 +62,9 @@ var _was_online := false
 var _layer: CanvasLayer
 var _cover: ColorRect
 var _paint: ShaderMaterial
+var _sfx: AudioStreamPlayer
+
+static var _sfx_streams := {}
 
 ## The controllers that hold the engine's time scale and the audio speed, if any. Only one
 ## SIGSTOP slows anything at a time; the safety check frees what nothing holds any more.
@@ -84,19 +89,32 @@ func _ready() -> void:
 	_t = usable_tuning(tuning)
 	meter = Meter.new(_t)
 	_build_look()
+	_sfx = AudioStreamPlayer.new()
+	_sfx.name = "SigstopSfx"
+	_sfx.bus = _effects_bus()
+	_sfx.volume_db = -3.0
+	add_child(_sfx)
 
 
 func _exit_tree() -> void:
 	# An R reload or a scene change: nothing this SIGSTOP slowed stays slowed.
+	if _sfx != null and is_instance_valid(_sfx):
+		_sfx.stop()
 	_ease_left = 0.0
 	if meter != null:
 		meter.on = false
 	_host_on = false
 	_look = 0.0
-	if _time_holder == self:
+	if _time_holder == self or (Engine.time_scale != 1.0 and not _holds(_time_holder, true)):
 		restore_time()
-	if _audio_holder == self:
+	if _audio_holder == self or (AudioServer.playback_speed_scale != 1.0 and not _holds(_audio_holder, false)):
 		restore_audio()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PAUSED:
+		if is_on() or _ease_left > 0.0 or _look > 0.0 or _time_holder == self or _audio_holder == self:
+			end_now()
 
 
 func tuning_in_use() -> TuningScript:
@@ -185,8 +203,10 @@ func take_host(on: bool, left: float) -> void:
 	_asked = on
 	meter.take(on, left)
 	if on and not was:
+		_play_sfx("sigstop_in")
 		started.emit()
 	elif was and not on:
+		_play_sfx("sigstop_out")
 		continued.emit()
 
 
@@ -221,6 +241,7 @@ func _step_solo(real: float, pressed: bool, alive: bool, blocked: bool) -> void:
 			_sigcont()
 		elif meter.start():
 			_ease_left = 0.0
+			_play_sfx("sigstop_in")
 			started.emit()
 	if (meter.on or _ease_left > 0.0) and (not alive or blocked):
 		end_now()  # SIGCONT's ease too: nothing eases on behind the menu or a death
@@ -251,6 +272,7 @@ func _step_match(real: float, pressed: bool, alive: bool, blocked: bool) -> void
 func _sigcont() -> void:
 	meter.stop()
 	_ease_left = _t.ease_s
+	_play_sfx("sigstop_out")
 	continued.emit()
 
 
@@ -344,3 +366,34 @@ func _build_look() -> void:
 	_layer.add_child(_cover)
 	_cover.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_cover.visible = false
+
+
+func _play_sfx(method_name: String) -> void:
+	if _sfx == null or not is_instance_valid(_sfx) or not _sfx.is_inside_tree():
+		return
+	var stream := _sfx_stream(method_name)
+	if stream == null:
+		return
+	_sfx.stream = stream
+	_sfx.play()
+
+
+static func _effects_bus() -> StringName:
+	return SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+
+
+static func _sfx_stream(method_name: String) -> AudioStreamWAV:
+	if _sfx_streams.has(method_name):
+		return _sfx_streams[method_name]
+	var stream: AudioStreamWAV = null
+	var sfx_cls: Script = SfxSynth
+	for info in sfx_cls.get_script_method_list():
+		if info.get("name", "") == method_name:
+			var req: int = info.get("args", []).size() - info.get("default_args", []).size()
+			if req == 0:
+				var made: Variant = sfx_cls.call(method_name)
+				if made is AudioStreamWAV:
+					stream = made
+			break
+	_sfx_streams[method_name] = stream
+	return stream

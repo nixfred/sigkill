@@ -23,6 +23,8 @@ signal finished(met_count: int)
 
 const Palette = preload("res://scripts/palette.gd")
 const WaveShader = preload("res://shaders/ping_wave.gdshader")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 const TARGET_GROUP := &"targets"
 ## The wall of light on the ring's front, metres tall; how long the whole pulse fades after the ring
 ## stops; the floor ring's lift off the floor; the front's width on the floor; the burst on a daemon
@@ -39,6 +41,7 @@ static var _floor_mesh: PlaneMesh
 static var _wall_mesh: CylinderMesh
 ## The ring's looks, made once per light skin (C33) and shared: "<skin>/floor" and "<skin>/wall".
 static var _materials := {}
+static var _sfx_streams := {}
 
 ## The weapon (a WeaponDef with fire_mode ping), the ring's centre (world space, the pinger's
 ## middle) and the floor under it; whether it decides (staggers daemons) and whether it reveals.
@@ -52,6 +55,9 @@ var _age := 0.0
 var _met: Array[Node3D] = []
 var _floor: MeshInstance3D
 var _wall: MeshInstance3D
+var _sonar_sfx: AudioStreamPlayer3D
+var _echo_sfx: AudioStreamPlayer3D
+var _echoed := false
 var _ended := false
 
 
@@ -91,7 +97,31 @@ func _ready() -> void:
 	var fx := ParticleFx.of(self)
 	if fx != null:
 		fx.ping(Vector3(center.x, floor_y + STREAKS_UP_M, center.z), Palette.skin_body(_skin()), weapon.ping_radius_m, weapon.ping_ring_s)
+	_sonar_sfx = AudioStreamPlayer3D.new()
+	_sonar_sfx.name = "SonarSfx"
+	_sonar_sfx.bus = _effects_bus()
+	_sonar_sfx.unit_size = 12.0
+	_sonar_sfx.volume_db = -2.0
+	_sonar_sfx.stream = _sfx_stream("ping_sonar")
+	add_child(_sonar_sfx)
+	_sonar_sfx.global_position = center
+	if _sonar_sfx.stream != null:
+		_sonar_sfx.play()
+	_echo_sfx = AudioStreamPlayer3D.new()
+	_echo_sfx.name = "EchoSfx"
+	_echo_sfx.bus = _effects_bus()
+	_echo_sfx.unit_size = 10.0
+	_echo_sfx.volume_db = -3.0
+	_echo_sfx.stream = _sfx_stream("ping_echo")
+	add_child(_echo_sfx)
 	_step(0.0)
+
+
+func _exit_tree() -> void:
+	if _sonar_sfx != null and is_instance_valid(_sonar_sfx):
+		_sonar_sfx.stop()
+	if _echo_sfx != null and is_instance_valid(_echo_sfx):
+		_echo_sfx.stop()
 
 
 func _physics_process(delta: float) -> void:
@@ -158,6 +188,10 @@ func _meet(r: float) -> void:
 				director.pinged(dummy, center)
 		if fx != null:
 			fx.blast(middle, Palette.skin_body(_skin()), MET_BURST_M)
+		if not _echoed and _echo_sfx != null and _echo_sfx.stream != null:
+			_echoed = true
+			_echo_sfx.global_position = middle
+			_echo_sfx.play()
 		met.emit(dummy)
 	# ICE (I1): a ping meeting the hunter mid-tell staggers it as it does a daemon; and since C29 the hunter,
 	# the nodes and Black ICE are outlined through the level as a daemon is (the walls stand in plain sight).
@@ -177,6 +211,10 @@ func _meet(r: float) -> void:
 			piece.brain.pinged(center, ice.daemons)
 		if fx != null:
 			fx.blast(middle, Palette.skin_body(_skin()), MET_BURST_M)
+		if not _echoed and _echo_sfx != null and _echo_sfx.stream != null:
+			_echoed = true
+			_echo_sfx.global_position = middle
+			_echo_sfx.play()
 
 
 static func _floor_shape() -> PlaneMesh:
@@ -221,3 +259,24 @@ static func _look(wall: bool, color: Color, front: Color) -> ShaderMaterial:
 	m.set_shader_parameter("front_color", front)
 	m.set_shader_parameter("front_m", FRONT_M)
 	return m
+
+
+static func _effects_bus() -> StringName:
+	return SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+
+
+static func _sfx_stream(method_name: String) -> AudioStreamWAV:
+	if _sfx_streams.has(method_name):
+		return _sfx_streams[method_name]
+	var stream: AudioStreamWAV = null
+	var sfx_cls: Script = SfxSynth
+	for info in sfx_cls.get_script_method_list():
+		if info.get("name", "") == method_name:
+			var req: int = info.get("args", []).size() - info.get("default_args", []).size()
+			if req == 0:
+				var made: Variant = sfx_cls.call(method_name)
+				if made is AudioStreamWAV:
+					stream = made
+			break
+	_sfx_streams[method_name] = stream
+	return stream

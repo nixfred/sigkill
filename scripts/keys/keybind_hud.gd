@@ -10,8 +10,9 @@ extends CanvasLayer
 
 const Palette = preload("res://scripts/palette.gd")
 const SlideShader = preload("res://shaders/workspace_slide.gdshader")
-const PANEL_AT := Vector2(16, 98)
+const PANEL_AT := Vector2(16, 120)
 const PANEL_W := 404.0
+const PANEL_W_COMPACT := 312.0
 const COMPACT_W := 1280.0
 const LINE := 17.0
 const ALPHA := 0.82
@@ -136,6 +137,8 @@ func _draw_view() -> void:
 		return
 	_draw_panel(v, compact)
 	_draw_strip(v, compact)
+	if mode.chord:
+		_draw_target_lock(v)
 	_draw_banner(v, compact)
 	_draw_full(v)
 	_draw_workspace(v, compact)
@@ -147,17 +150,18 @@ func _draw_view() -> void:
 
 # --- Pieces. ---
 
-## A keycap: a raised key, its face lit when `lit`.
-func _cap(v: Control, at: Vector2, text: String, size: int, lit: bool, accent: Color, alpha: float = 1.0) -> float:
-	var tw := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-	var w := maxf(tw + size * 0.9, size * 1.7)
+## A keycap: a raised key, its face lit when `lit` (`min_w` keeps width constant when a cooldown timer replaces its glyph).
+func _cap(v: Control, at: Vector2, text: String, size: int, lit: bool, accent: Color, alpha: float = 1.0, min_w: float = 0.0) -> float:
+	var tw := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x if text != "" else 0.0
+	var w := maxf(maxf(tw + size * 0.9, size * 1.7), min_w)
 	var h := size * 1.75
 	var r := Rect2(at, Vector2(w, h))
 	v.draw_rect(Rect2(at + Vector2(0, h * 0.12), r.size), Color(Palette.VOID, 0.85 * alpha))
 	v.draw_rect(r, Color(accent, (0.32 if lit else 0.1) * alpha))
 	v.draw_rect(Rect2(at + Vector2(0, h - 4), Vector2(w, 4)), Color(accent, (0.55 if lit else 0.25) * alpha))
 	v.draw_rect(r, Color(accent, (1.0 if lit else 0.55) * alpha), false, 2.0 if lit else 1.0)
-	v.draw_string(_font, at + Vector2((w - tw) * 0.5, h * 0.66), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(Palette.FLASH if lit else accent.lerp(Color.WHITE, 0.3), alpha))
+	if text != "":
+		v.draw_string(_font, at + Vector2((w - tw) * 0.5, h * 0.66), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(Palette.FLASH if lit else accent.lerp(Color.WHITE, 0.3), alpha))
 	return w
 
 
@@ -177,54 +181,61 @@ func _draw_panel(v: Control, compact: bool) -> void:
 	var main := lines()
 	var notes: Array = mode.events.slice(maxi(mode.events.size() - (1 if compact else 3), 0))
 	var accent := Palette.TEAL
-	var chord_h := 40.0 if mode.phase == "drill" or mode.phase == "done" else 0.0
+	var panel_w := PANEL_W_COMPACT if compact else PANEL_W
+	var chord_h := (56.0 if compact else 40.0) if mode.phase == "drill" or mode.phase == "done" else 0.0
 	var h := 30.0 + LINE * (main.size() - 1) + 10.0 + chord_h + LINE * notes.size() + 14.0
-	var rect := Rect2(PANEL_AT, Vector2(PANEL_W, h))
+	var rect := Rect2(PANEL_AT, Vector2(panel_w, h))
 	v.draw_rect(rect, Color(Palette.VOID, ALPHA))
 	v.draw_rect(Rect2(rect.position, Vector2(3, h)), accent)
 	var scan := fposmod(mode.clock() * 0.35, 1.0)
-	v.draw_rect(Rect2(rect.position + Vector2(3, h * scan), Vector2(PANEL_W - 3, 1)), Color(accent, 0.12))
+	v.draw_rect(Rect2(rect.position + Vector2(3, h * scan), Vector2(panel_w - 3, 1)), Color(accent, 0.12))
 	var x := PANEL_AT.x + 14.0
 	var y := PANEL_AT.y + 24.0
-	v.draw_string(_font, Vector2(x, y), TITLE, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, accent)
+	v.draw_string(_font, Vector2(x, y), TITLE, HORIZONTAL_ALIGNMENT_LEFT, -1, 16 if compact else 18, accent)
 	var real := KeybindGunplay.layer == "real"
 	var chip := REAL if real else DEMO
 	var chip_c := Palette.HOSTILE_AMBER if real else Palette.MINT
-	var cw := _font.get_string_size(chip, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 12.0
-	var cx := PANEL_AT.x + PANEL_W - cw - 12.0
+	var chip_fs := 10 if compact else 12
+	var cw := _font.get_string_size(chip, HORIZONTAL_ALIGNMENT_LEFT, -1, chip_fs).x + 10.0
+	var cx := PANEL_AT.x + panel_w - cw - 10.0
 	v.draw_rect(Rect2(cx, y - 13, cw, 16), Color(chip_c, 0.16))
 	v.draw_rect(Rect2(cx, y - 13, cw, 16), chip_c, false, 1.0)
-	v.draw_string(_font, Vector2(cx + 6, y), chip, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, chip_c)
+	v.draw_string(_font, Vector2(cx + 5, y), chip, HORIZONTAL_ALIGNMENT_LEFT, -1, chip_fs, chip_c)
 	for i in range(1, main.size()):
 		y += LINE
 		var line: String = main[i]
 		var colour := Palette.MINT
-		var size := 13
+		var size := 12 if compact else 13
 		if line.begins_with("DRILL") or line.begins_with("WAVE"):
 			colour = Palette.FLASH
-			size = 16
+			size = 14 if compact else 16
 			y += 3
 		elif i == 1:
 			colour = Color(Palette.MINT, 0.75)
-			size = 12
+			size = 11 if compact else 12
 		if line.contains("LEARNED"):
 			colour = Palette.LIME
-		v.draw_string(_font, Vector2(x, y), line, HORIZONTAL_ALIGNMENT_LEFT, PANEL_W - 24, size, colour)
+		v.draw_string(_font, Vector2(x, y), line, HORIZONTAL_ALIGNMENT_LEFT, panel_w - 24, size, colour)
 		if (line.begins_with("DRILL") or line.begins_with("WAVE")) and mode.time_left() > 0.0:
 			var whole := KeybindGunplay.drill_s if mode.phase == "drill" else KeybindGunplay.wave_s
-			v.draw_rect(Rect2(x, y + 5, (PANEL_W - 28) * clampf(mode.time_left() / maxf(whole, 0.01), 0.0, 1.0), 2), Color(accent, 0.8))
+			v.draw_rect(Rect2(x, y + 5, (panel_w - 28) * clampf(mode.time_left() / maxf(whole, 0.01), 0.0, 1.0), 2), Color(accent, 0.8))
 	if chord_h > 0.0:
 		y += 10.0
 		var id: String = KeyBook.DRILLS[mode.drill]
-		_chord(v, Vector2(x, y), KeyBook.chord_for(KeybindGunplay.table, id), 13, mode.phase == "done", KeyFx.color_of(id))
-		v.draw_string(_font, Vector2(x + 168, y + 16), "played: %s + %s" % [KeyBook.STANDIN_NAME, KeyBook.cap_of(KeyBook.key_token(KeyBook.chord_for(KeybindGunplay.table, id)))], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(Palette.MINT, 0.8))
+		var combo := KeyBook.chord_for(KeybindGunplay.table, id)
+		var chord_w := _chord(v, Vector2(x, y), combo, 11 if compact else 13, mode.phase == "done", KeyFx.color_of(id))
+		var played := "played: %s + %s" % [KeyBook.STANDIN_NAME, KeyBook.cap_of(KeyBook.key_token(combo))]
+		if compact:
+			v.draw_string(_font, Vector2(x, y + 36), played, HORIZONTAL_ALIGNMENT_LEFT, panel_w - 24, 11, Color(Palette.MINT, 0.85))
+		else:
+			v.draw_string(_font, Vector2(x + maxf(chord_w + 10.0, 168.0), y + 16), played, HORIZONTAL_ALIGNMENT_LEFT, panel_w - 28.0 - maxf(chord_w + 10.0, 168.0), 12, Color(Palette.MINT, 0.8))
 		y += chord_h - 10.0
 	y += 4.0
-	v.draw_rect(Rect2(x, y, PANEL_W - 28, 1), Color(accent, 0.3))
+	v.draw_rect(Rect2(x, y, panel_w - 28, 1), Color(accent, 0.3))
 	for e in notes:
 		y += LINE
 		var age: float = mode.clock() - float(e["t"])
-		v.draw_string(_font, Vector2(x, y), str(e["text"]), HORIZONTAL_ALIGNMENT_LEFT, PANEL_W - 24, 12, Color(Palette.MINT, clampf(1.2 - age / 12.0, 0.4, 1.0)))
+		v.draw_string(_font, Vector2(x, y), str(e["text"]), HORIZONTAL_ALIGNMENT_LEFT, panel_w - 24, 12, Color(Palette.MINT, clampf(1.2 - age / 12.0, 0.55, 1.0)))
 
 
 ## The shortcut strip: the stand-in's cap, then each weapon's key, cooling down its face.
@@ -260,15 +271,56 @@ func _draw_strip(v: Control, compact: bool) -> void:
 		var accent := KeyFx.color_of(id)
 		var left := float(mode.cooling.get(id, 0.0))
 		var whole := maxf(float(KeyBook.WEAPONS[id]["cool"]), 0.01)
-		var drawn := _cap(v, Vector2(x, at.y), str(item[1]), size, held and left <= 0.0, accent, 1.0 if left <= 0.0 else 0.55)
+		var glyph := str(item[1])
+		var cap_min_w := maxf(_font.get_string_size(glyph, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + size * 0.9, size * 1.7)
+		var cap_h := size * 1.75
+		# Suppress keycap glyph while cooling and center the countdown cleanly so digits never stamp over letters.
+		var drawn := _cap(v, Vector2(x, at.y), "" if left > 0.0 else glyph, size, held and left <= 0.0, accent, 1.0 if left <= 0.0 else 0.65, cap_min_w)
 		if left > 0.0:
 			var share := clampf(left / whole, 0.0, 1.0)
-			v.draw_rect(Rect2(x, at.y, drawn, size * 1.75 * share), Color(Palette.VOID, 0.6))
-			v.draw_string(_font, Vector2(x + 3, at.y + size * 1.75 - 4), "%.0f" % ceil(left), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Palette.HOSTILE_AMBER)
+			v.draw_rect(Rect2(x + 1.0, at.y + cap_h * (1.0 - share), drawn - 2.0, cap_h * share), Color(Palette.VOID, 0.62))
+			var cd_text := "%ds" % int(ceil(left))
+			var cd_fs := maxi(size - 3, 10)
+			var cd_w := _font.get_string_size(cd_text, HORIZONTAL_ALIGNMENT_LEFT, -1, cd_fs).x
+			v.draw_string(_font, Vector2(x + (drawn - cd_w) * 0.5, at.y + cap_h * 0.66), cd_text, HORIZONTAL_ALIGNMENT_LEFT, -1, cd_fs, Palette.HOSTILE_AMBER)
 		var label := str(SHORT[id])
 		var lw := _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
-		v.draw_string(_font, Vector2(x + (drawn - lw) * 0.5, at.y + size * 1.75 + 15), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(accent, 0.9))
+		v.draw_string(_font, Vector2(x + (drawn - lw) * 0.5, at.y + cap_h + 15), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(accent, 0.9))
 		x += maxf(w, drawn) + 10.0
+
+
+## Live target-lock preview while the chord stand-in is held: bracket on aim_target() and subtle pips on on_screen().
+func _draw_target_lock(v: Control) -> void:
+	var cam := v.get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var aimed := mode.aim_target()
+	var full_col := KeyFx.color_of("fullscreen")
+	for body in mode.on_screen():
+		if body == aimed or not is_instance_valid(body):
+			continue
+		var pt: Vector3 = body.threat_point()
+		if cam.is_position_behind(pt):
+			continue
+		var sp := cam.unproject_position(pt)
+		var s := 10.0
+		v.draw_rect(Rect2(sp - Vector2(s, s), Vector2(s * 2.0, s * 2.0)), Color(full_col, 0.45), false, 1.0)
+	if aimed != null and is_instance_valid(aimed):
+		var pt: Vector3 = aimed.threat_point()
+		if not cam.is_position_behind(pt):
+			var sp := cam.unproject_position(pt)
+			var half := 24.0
+			var arm := 9.0
+			var col := Palette.LIME
+			for sx in [-1.0, 1.0]:
+				for sy in [-1.0, 1.0]:
+					var c := sp + Vector2(half * sx, half * sy)
+					v.draw_line(c, c - Vector2(arm * sx, 0.0), col, 2.0)
+					v.draw_line(c, c - Vector2(0.0, arm * sy), col, 2.0)
+			var tag := str(aimed.get("tag_text"))
+			var tw := _font.get_string_size(tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+			v.draw_rect(Rect2(sp.x - tw * 0.5 - 6.0, sp.y - half - 22.0, tw + 12.0, 17.0), Color(Palette.VOID, 0.78))
+			v.draw_string(_font, Vector2(sp.x - tw * 0.5, sp.y - half - 9.0), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col)
 
 
 ## The card: a terminal window with the chord as keycaps, Omarchy's meaning, what it did here, how it was played.
@@ -281,12 +333,14 @@ func _draw_card(v: Control, compact: bool) -> void:
 	var u := clampf(t / CARD_IN_S, 0.0, 1.0)
 	var id := str(c["weapon"])
 	var accent := KeyFx.color_of(id) if id != "" else Palette.MINT
-	var big := 30 if not compact else 20
-	var cap := 18 if not compact else 13
-	var w := 560.0 if not compact else 400.0
+	var big := 30 if not compact else 18
+	var cap := 18 if not compact else 12
+	var w := 560.0 if not compact else 300.0
 	var meaning := str(c["meaning"])
-	w = maxf(w, _font.get_string_size(meaning, HORIZONTAL_ALIGNMENT_LEFT, -1, big).x + 48.0)
-	var h := (232.0 if not compact else 172.0)
+	w = maxf(w, _font.get_string_size(meaning, HORIZONTAL_ALIGNMENT_LEFT, -1, big).x + 40.0)
+	if compact:
+		w = minf(w, v.size.x * 0.42)
+	var h := (232.0 if not compact else 168.0)
 	var at := Vector2(v.size.x - w - (40.0 if not compact else 16.0) + (1.0 - (1.0 - pow(1.0 - u, 3.0))) * 80.0, v.size.y * (0.2 if not compact else 0.16))
 	var r := Rect2(at, Vector2(w, h))
 	v.draw_rect(Rect2(at + Vector2(6, 6), r.size), Color(Palette.VOID, 0.5 * alpha))
@@ -393,7 +447,7 @@ func _draw_list(v: Control, compact: bool) -> void:
 	rows.sort_custom(func(a, b): return _list_key(a) < _list_key(b))
 	var size := 12 if compact else 13
 	var lh := size + 5.0
-	var top := 98.0
+	var top := 120.0
 	var bottom := v.size.y - (190.0 if not compact else 150.0)
 	var per := maxi(int((bottom - top - 40.0) / lh), 4)
 	var cols := 2 if rows.size() > per else 1
@@ -452,4 +506,4 @@ func _draw_results(v: Control, compact: bool) -> void:
 		v.draw_string(_font, Vector2(at.x + 24, y), rows[i], HORIZONTAL_ALIGNMENT_LEFT, -1, size, colour)
 		y += lh
 	v.draw_string(_font, Vector2(at.x + 24, y + 6), "shortcuts: %s" % KeyBook.SOURCE, HORIZONTAL_ALIGNMENT_LEFT, w - 48, size - 3, Color(Palette.MINT, 0.6))
-	v.draw_string(_font, Vector2(at.x + 24, y + 30), "[Enter] run it again    [Esc] menu", HORIZONTAL_ALIGNMENT_LEFT, -1, size - 2, Palette.HOSTILE_AMBER)
+	v.draw_string(_font, Vector2(at.x + 24, y + 30), "[Enter / A] run it again    [Esc / B] menu", HORIZONTAL_ALIGNMENT_LEFT, -1, size - 2, Palette.HOSTILE_AMBER)

@@ -88,7 +88,8 @@ func _build() -> void:
 	budget_draw_calls = 12
 	size_low = 1.95
 	size_high = 2.05
-	elite_size = 1.0
+	elite_size = 2.0
+	elite = false
 	_lamp = OmniLight3D.new()
 	_lamp.name = "CoreLamp"
 	_lamp.light_color = Palette.HOSTILE_AMBER
@@ -164,7 +165,7 @@ func _pose(t: float, delta: float) -> void:
 	orient(_anchor, Vector3(0.0, ANCHOR_Y + 0.05 * sin(t * 1.3), 0.0), Vector3.UP, 0.5, 0.34)
 	brighten(_anchor, 1.6 + 0.8 * beat)
 	if _lamp != null:
-		_lamp.light_energy = lerpf(LAMP_SEALED, LAMP_OPEN, open) + LAMP_BEAT * beat * open
+		_lamp.light_energy = (lerpf(LAMP_SEALED, LAMP_OPEN, open) + LAMP_BEAT * beat * open) * ArenaArt.light_level
 	# The crown: blades curling out and up round the anchor, opening a little wider with the frames.
 	for i in BLADES:
 		var a := TAU * float(i) / BLADES + 0.4 * sin(t * 0.25)

@@ -58,7 +58,16 @@ func _physics_process(_delta: float) -> void:
 		DaemonBrain.State.TELL:
 			if director != null and director.decides():
 				var d = director.daemons
-				reach_now = brain.muzzle().distance_to(d.prey_point(brain.prey)) if d != null and d.prey_valid(brain.prey) else tuning.hunter_reach_m * 0.5
+				var from := brain.muzzle()
+				var reach := tuning.hunter_reach_m
+				if d != null:
+					var blocked: Dictionary = d.cast(from, from + brain.aim * reach)
+					if not blocked.is_empty():
+						reach = from.distance_to(blocked["position"])
+					var locked := brain.state_t >= tuning.hunter_tell_s - tuning.hunter_lock_s
+					if not locked and d.prey_valid(brain.prey) and not d.prey_hidden(brain.prey):
+						reach = minf(reach, from.distance_to(d.prey_point(brain.prey)))
+				reach_now = reach
 			look.trace_len = reach_now
 		DaemonBrain.State.STRIKE:
 			if director != null and director.decides():

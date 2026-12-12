@@ -43,7 +43,7 @@ void fragment() {
 	ivec2 cell = ivec2(floor(g));
 	vec2 f = fract(g);
 	float diag = hash3(cell.x + 512, cell.y + 512, int(radius)) < 0.5 ? f.x - f.y : f.x + f.y - 1.0;
-	float fw = max(fwidth(g.x), fwidth(g.y));
+	float fw = max(max(fwidth(g.x), fwidth(g.y)), 0.0001);
 	float line = 1.0 - smoothstep(0.06, 0.06 + fw * 2.0, abs(diag) * 0.7071);
 	float far = smoothstep(0.3, 0.7, fw);
 	float run = step(0.9, fract(g.y * 0.05 + clock * 0.5 + hash3(cell.x + 512, 9, 5) * 3.0));

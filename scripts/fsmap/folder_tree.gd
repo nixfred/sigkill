@@ -33,7 +33,7 @@ static func node(name: String) -> Dictionary:
 	var kinds := {}
 	for k in KINDS:
 		kinds[k] = 0
-	return {"name": name, "own_files": 0, "own_size": 0, "kinds": kinds, "dirs": [], "more": 0, "size": 0, "files": 0, "partial": false, "scanned": false, "hint": ""}
+	return {"name": name, "own_files": 0, "own_size": 0, "kinds": kinds, "dirs": [], "more": 0, "size": 0, "files": 0, "own_partial": false, "partial": false, "scanned": false, "hint": ""}
 
 
 ## A file's kind from its name's extension alone ("other" for anything else); the name is never kept.
@@ -52,7 +52,7 @@ static func kind_of_name(file_name: String) -> String:
 static func total(n: Dictionary) -> void:
 	var size: int = int(n["own_size"])
 	var files: int = int(n["own_files"])
-	var partial: bool = bool(n["partial"]) or not bool(n["scanned"]) or int(n["more"]) > 0
+	var partial: bool = bool(n.get("own_partial", false)) or not bool(n["scanned"]) or int(n["more"]) > 0
 	for d in n["dirs"]:
 		total(d)
 		size += int(d["size"])

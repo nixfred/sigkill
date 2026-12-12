@@ -77,6 +77,7 @@ func _build() -> void:
 	size_low = 1.0
 	size_high = 1.0
 	elite_size = 1.0
+	elite = false
 	_tilt = Basis(Vector3(dice(60, 0) - 0.5, 0.0, dice(60, 1) - 0.5).normalized(), lerpf(0.08, 0.3, dice(61, 0)))
 	_spun = TAU * dice(62, 0)
 	_spin_k = lerpf(0.8, 1.25, dice(63, 0))
@@ -155,11 +156,11 @@ func _pose(t: float, delta: float) -> void:
 		var inner := _inner[i] == 1
 		var m := (INNER_M if inner else ATOM_M) * (1.0 + 0.35 * beat + 0.3 * tell)
 		orient(_atoms[i], at[i], frame * Vector3.UP, m, m * 0.85)
-		brighten(_atoms[i], (1.6 if inner else 1.0) + 0.7 * hot + 0.8 * beat + 2.4 * tell + 1.5 * snap)
+		brighten(_atoms[i], minf((1.15 if inner else 0.78) + 0.42 * hot + 0.38 * beat + 1.15 * tell + 0.75 * snap, 3.4))
 	for k in _bonds.size():
 		var e := _bond_ends[k]
 		bone(_bonds[k], at[e.x], at[e.y], BOND_W * (1.0 + 0.5 * tell))
-		brighten(_bonds[k], 0.7 + 0.5 * hot + 0.4 * beat + 1.8 * tell)
+		brighten(_bonds[k], minf(0.55 + 0.32 * hot + 0.25 * beat + 0.95 * tell, 2.4))
 	for k in _frame.size():
 		var e := _frame_ends[k]
 		var a := middle + frame * (_sites[e.x] * size * 1.08)
@@ -174,21 +175,21 @@ func _pose(t: float, delta: float) -> void:
 		var up := waist * Vector3.UP
 		var basis := Basis(radial, _pitch) * Basis(radial * FIN.x, up * FIN.y, tangent * FIN.z)
 		lay(_fins[k], middle + radial * FIN_R * (1.0 + 0.1 * snap - 0.06 * tell), basis)
-	# The heart: white-hot, beating; its halo round the long diagonal.
+	# The heart: hot and pulsing, capped to keep the diamond lattice crisp under AgX bloom.
 	orient(_heart, middle, frame * _axis, HEART_M * (1.0 + 0.4 * beat + 0.5 * tell), HEART_M * 0.9)
-	brighten(_heart, 2.4 + 1.0 * hot + 1.2 * beat + 3.5 * tell + 1.5 * hurt)
+	brighten(_heart, minf(1.65 + 0.55 * hot + 0.55 * beat + 1.5 * tell + 0.65 * hurt, 4.4))
 	orient(_halo, middle, frame * _axis, 0.05, HEART_M * 3.2 * (1.0 + 0.2 * beat - 0.25 * tell))
-	brighten(_halo, 1.0 + 0.5 * hot + 2.0 * tell)
+	brighten(_halo, minf(0.85 + 0.35 * hot + 1.1 * tell, 2.5))
 	# Heat haze: slivers rising off the top, taller and quicker the hotter it runs.
 	for k in _haze.size():
 		var u := fposmod(float(k) / float(HAZE) + t * (0.35 + 0.6 * hot), 1.0)
 		var a := TAU * (float(k) * 0.381966 + 0.1 * sin(t + k))
 		var base := middle + Vector3(cos(a) * 0.55, HALF * 1.1 + 1.6 * u * (0.6 + hot), sin(a) * 0.55)
 		bone(_haze[k], base, base + Vector3(0.08 * sin(t * 3.0 + k), 0.4 + 0.6 * hot, 0.0), 0.06 * (1.0 - u))
-		brighten(_haze[k], (0.5 + 0.8 * hot) * (1.0 - u))
+		brighten(_haze[k], (0.5 + 0.7 * hot) * (1.0 - u))
 	if _lamp != null:
 		_lamp.position = middle
-		_lamp.light_energy = (LAMP_ENERGY * (0.4 + 0.6 * hot) + 1.5 * beat + 4.0 * tell + 3.0 * snap) * ArenaArt.light_level
+		_lamp.light_energy = (LAMP_ENERGY * (0.4 + 0.55 * hot) + 1.0 * beat + 2.2 * tell + 1.6 * snap) * ArenaArt.light_level
 
 
 ## Its colour for its heat: crimson, through ember orange, to white.

@@ -46,6 +46,7 @@ func _build() -> void:
 	size_low = 0.88
 	size_high = 1.18
 	elite_size = 1.18
+	elite = false
 	_sweep = lerpf(0.35, 0.75, dice(60, 0))
 	_droop = lerpf(-0.12, 0.18, dice(61, 0))
 	_wing_l = lerpf(0.8, 1.2, dice(62, 0))

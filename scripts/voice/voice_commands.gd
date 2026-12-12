@@ -29,6 +29,7 @@ extends Node
 ## player is derezzed, or in a place its key would be refused (a mission's gated abilities) does nothing, and says so.
 
 const Palette = preload("res://scripts/palette.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 const VoiceFeed = preload("res://scripts/voice/voice_feed.gd")
 const VoiceMatch = preload("res://scripts/voice/voice_match.gd")
 const VoiceSound = preload("res://scripts/voice/voice_sound.gd")
@@ -99,6 +100,8 @@ var _gen := 0
 var _task_gen := 0
 var _demo_t := 0.0
 var _sfx: AudioStreamPlayer = null
+var _sfx_pool: Array[AudioStreamPlayer] = []
+var _sfx_idx := 0
 
 
 static func of(node: Node) -> VoiceCommands:
@@ -113,11 +116,18 @@ static func of(node: Node) -> VoiceCommands:
 func _ready() -> void:
 	name = NODE_NAME
 	add_to_group(GROUP)
-	_sfx = AudioStreamPlayer.new()
-	_sfx.name = "VoiceSound"
-	_sfx.bus = &"Effects" if AudioServer.get_bus_index(&"Effects") >= 0 else &"Master"
-	_sfx.max_polyphony = 2
-	add_child(_sfx)
+	SettingsApply.ensure_buses()
+	_sfx_pool.clear()
+	_sfx_idx = 0
+	var bus: StringName = SettingsApply.bus_or_master(SettingsApply.EFFECTS)
+	for k in 4:
+		var sp := AudioStreamPlayer.new()
+		sp.name = "VoiceSound%d" % k
+		sp.bus = bus
+		sp.max_polyphony = 2
+		add_child(sp)
+		_sfx_pool.append(sp)
+	_sfx = _sfx_pool[0]
 	if player != null and is_instance_valid(player) and player.has_signal("cover_pressed"):
 		player.cover_pressed.connect(func(): cover_me(false))
 	_configure()
@@ -242,11 +252,12 @@ func _configure() -> void:
 		_set_source("")
 		_set_state("gate")
 		return
-	if _http_url != str(checked["url"]):
+	var url_changed := _http_url != str(checked["url"])
+	if url_changed:
 		_reset_feed()
 		_http_url = str(checked["url"])
 	_set_source("real")
-	if _state == "off" or _state == "gate" or _state == "refused":
+	if url_changed or _state == "off" or _state == "gate" or _state == "refused":
 		_set_state("connecting")
 
 
@@ -375,7 +386,7 @@ func _read(body: PackedByteArray) -> void:
 	var last := _last_id
 	var learn := not _learned
 	_task_gen = _gen
-	_task = WorkerThreadPool.add_task(func(): _task_result = VoiceFeed.digest(body, last, learn), false, "voice feed")
+	_task = WorkerThreadPool.add_task(func(): _task_result = VoiceFeed.digest_with_wants(body, last, learn), false, "voice feed")
 
 
 func _apply(r: Dictionary) -> void:
@@ -390,12 +401,16 @@ func _apply(r: Dictionary) -> void:
 	_learned = true
 	_last_id = int(r.get("last_id", _last_id))
 	_set_state("listening")
+	if hud != null and is_instance_valid(hud) and hud.has_method("note_poll"):
+		hud.note_poll()
 	heard += int(r.get("talk", 0))
 	media_skipped += int(r.get("media", 0))
 	refused += int(r.get("blocked", 0))
 	var ids: Array = r.get("commands", [])
-	for id in ids:
-		_heard_command(id)
+	var wants: Array = r.get("wants", [])
+	for i in ids.size():
+		var w := int(wants[i]) if i < wants.size() else 0
+		_heard_command(ids[i], w)
 
 
 func _fail(kind: String, why: String) -> void:
@@ -409,10 +424,10 @@ func _fail(kind: String, why: String) -> void:
 # --- The commands. ---
 
 ## A command heard on the feed: acted on where its key would be, toasted with what came of it.
-func _heard_command(id: StringName) -> void:
+func _heard_command(id: StringName, want: int = 0) -> void:
 	if not VoiceMatch.COMMANDS.has(id):
 		return
-	var outcome := run(id)
+	var outcome := run(id, want)
 	commands += 1
 	last_outcome = outcome
 	_play("heard")
@@ -421,8 +436,8 @@ func _heard_command(id: StringName) -> void:
 	fired.emit(id, outcome)
 
 
-## Runs command `id` as its key would; returns the game's own words for what came of it.
-func run(id: StringName) -> String:
+## Runs command `id` as its key would (`want`: +1/-1/0 for idempotent visor on/off); returns the game's own words.
+func run(id: StringName, want: int = 0) -> String:
 	if player == null or not is_instance_valid(player):
 		return "not now"
 	if player.get("input_blocked") == true:
@@ -437,16 +452,33 @@ func run(id: StringName) -> String:
 		&"breaker":
 			if not _ability("breakers") or breakers == null or not is_instance_valid(breakers):
 				return "locked here"
+			if breakers.get("locked") == true:
+				return "locked here"
+			if breakers.has_method("breakers_on") and not breakers.breakers_on():
+				return "off in practice"
+			if breakers.get("mode") == BreakerDirector.Mode.OFF:
+				return "off in practice"
+			var tuning = breakers.get("tuning")
+			if tuning != null:
+				var gap: float = float(breakers.get("_clock")) - float(breakers.get("_last_press"))
+				if gap < float(tuning.use_gap_s):
+					return "recharging"
 			var mine = breakers.get("mine")
 			if mine == null or mine.count(mine.loaded) <= 0:
 				return "no breaker loaded (pick one up)"
+			var kind: int = int(mine.loaded)
 			breakers.press_run()
-			return "running %s" % Kinds.name_of(mine.loaded)
+			return "running %s" % Kinds.name_of(kind)
 		&"reload":
 			return "reloading" if player.reload_weapon() else "nothing to reload"
 		&"visor":
 			if visor == null or not is_instance_valid(visor):
 				return "no visor here"
+			var is_on: bool = visor.get("on") == true
+			if want > 0 and is_on:
+				return "visor already on"
+			if want < 0 and not is_on:
+				return "visor already off"
 			visor.toggle()
 			return "visor on" if visor.get("on") == true else "visor off"
 		&"pause":
@@ -479,11 +511,19 @@ func _ability(id: String) -> bool:
 func cover_me(by_voice: bool) -> String:
 	if player == null or not is_instance_valid(player) or not _alone():
 		return "not now"
-	if by_voice and not _ability("cover"):
-		return "locked here"  # the key's own gate (the player's _ability_pressed) says no for the key
+	if player.get("alive") == false:
+		return "not while derezzed"
+	if player.has_method("frozen_now") and player.frozen_now():
+		return "read-only: chmod 000 holds you"
+	if not _ability("cover"):
+		return "locked here"
 	if drone != null and is_instance_valid(drone):
+		if not by_voice:
+			_refuse_cover()
 		return "already covering, %ds left" % ceili(drone.left_s())
 	if cover_wait > 0.0:
+		if not by_voice:
+			_refuse_cover()
 		return "recharging, %ds" % ceili(cover_wait)
 	var host := get_parent() if get_parent() != null else self
 	drone = CoverDrone.new()
@@ -493,14 +533,36 @@ func cover_me(by_voice: bool) -> String:
 	return "drone out, %ds" % int(CoverDrone.COVER_S)
 
 
+func _refuse_cover() -> void:
+	_play("lock", 0.55)
+	if hud != null and is_instance_valid(hud) and hud.has_method("pulse_cover"):
+		hud.pulse_cover()
+
+
 func _on_drone_left(which: CoverDrone) -> void:
 	if which == drone:
 		drone = null
 		cover_wait = COVER_COOL_S
 
 
-func _play(id: String) -> void:
-	if _sfx == null or DisplayServer.get_name() == "headless":
+func _play(id: String, pitch: float = 1.0) -> void:
+	if _sfx_pool.is_empty():
 		return
-	_sfx.stream = VoiceSound.of(id)
-	_sfx.play()
+	var pick: AudioStreamPlayer = null
+	for sp in _sfx_pool:
+		if is_instance_valid(sp) and sp.is_inside_tree() and not sp.playing:
+			pick = sp
+			break
+	if pick == null:
+		for k in _sfx_pool.size():
+			var idx := (_sfx_idx + k) % _sfx_pool.size()
+			var sp := _sfx_pool[idx]
+			if is_instance_valid(sp) and sp.is_inside_tree():
+				pick = sp
+				_sfx_idx = (idx + 1) % _sfx_pool.size()
+				break
+	if pick == null:
+		return
+	pick.pitch_scale = pitch
+	pick.stream = VoiceSound.of(id)
+	pick.play()

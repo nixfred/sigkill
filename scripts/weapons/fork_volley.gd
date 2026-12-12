@@ -31,6 +31,8 @@ signal finished(landed: int)
 const WeaponDefScript = preload("res://scripts/weapons/weapon_def.gd")
 const Palette = preload("res://scripts/palette.gd")
 const CannonFx = preload("res://scripts/cannon_fx.gd")
+const SfxSynth = preload("res://scripts/sfx_synth.gd")
+const SettingsApply = preload("res://scripts/settings/settings_apply.gd")
 ## Every volley node is in this group: the tests count them.
 const GROUP := &"fork_volley"
 ## The node under a scene's root that holds every volley there.
@@ -99,7 +101,11 @@ var _trail_mesh: BoxMesh
 var _flash_mesh: SphereMesh
 var _head_glow: StandardMaterial3D
 var _trail_glow: StandardMaterial3D
+var _flash_glow: StandardMaterial3D
+var _split_sfx: AudioStreamPlayer3D
 var _done := false
+
+static var _sfx_streams := {}
 
 
 ## A shot of `weapon` under `root` (the arena) from `origin` along `shot_aim` (world space),
@@ -132,6 +138,18 @@ static func field_of(root: Node) -> Node3D:
 
 func _ready() -> void:
 	add_to_group(GROUP)
+	_split_sfx = AudioStreamPlayer3D.new()
+	_split_sfx.name = "SplitSfx"
+	_split_sfx.bus = _effects_bus()
+	_split_sfx.unit_size = 10.0
+	_split_sfx.volume_db = -3.0
+	_split_sfx.stream = _sfx_stream("fork_split")
+	add_child(_split_sfx)
+
+
+func _exit_tree() -> void:
+	if _split_sfx != null and is_instance_valid(_split_sfx):
+		_split_sfx.stop()
 
 
 ## The fan leaves `origin` (world space): pellet_count pellets of generation 0.
@@ -151,6 +169,7 @@ func fire(origin: Vector3) -> void:
 	_flash_mesh.height = def.fork_flash_radius_m * 2.0
 	_head_glow = Palette.glow(def.skin_body(), HEAD_ENERGY)
 	_trail_glow = Palette.glow(def.skin_beam(), TRAIL_ENERGY)
+	_flash_glow = Palette.unlit_glow(def.skin_beam(), FLASH_ENERGY)
 	var fan := def.fork_spread(aim, seed)
 	for i in fan.size():
 		_add(0, i, origin, fan[i], 0.0)
@@ -194,9 +213,8 @@ func _physics_process(delta: float) -> void:
 			node.queue_free()
 			_flashes.erase(f)
 		else:
-			var fade: float = f["left"] / def.fork_flash_s
-			node.scale = Vector3.ONE * (2.0 - fade)
-			node.transparency = 1.0 - fade
+			var fade := clampf(f["left"] / def.fork_flash_s, 0.0, 1.0)
+			node.scale = Vector3.ONE * maxf(fade * (2.0 - fade) * 1.4, 0.001)
 	_finish_if_done()
 
 
@@ -234,6 +252,10 @@ func _fork(p: Dictionary, rest: float) -> void:
 	_drop(p, FORKED)
 	if not _forked_gens.has(gen):
 		_forked_gens[gen] = true
+		if _split_sfx != null and _split_sfx.stream != null and _split_sfx.is_inside_tree():
+			_split_sfx.global_position = at
+			_split_sfx.pitch_scale = 1.0 + 0.16 * float(gen - 1)
+			_split_sfx.play()
 		forked.emit(gen)
 	var pair := def.fork_pair(p["dir"], aim)
 	for k in 2:
@@ -285,9 +307,11 @@ func _add(gen: int, index: int, pos: Vector3, dir: Vector3, flown: float) -> Dic
 	var head := MeshInstance3D.new()
 	head.mesh = _head_mesh
 	head.material_override = _head_glow
+	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var trail := MeshInstance3D.new()
 	trail.mesh = _trail_mesh
 	trail.material_override = _trail_glow
+	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(head)
 	add_child(trail)
 	var p := {"gen": gen, "index": index, "pos": pos, "dir": dir, "flown": flown, "from": flown, "live": true, "head": head, "trail": trail}
@@ -326,7 +350,8 @@ func draw_from(point: Vector3) -> void:
 func _flash(at: Vector3) -> void:
 	var node := MeshInstance3D.new()
 	node.mesh = _flash_mesh
-	node.material_override = Palette.glow(def.skin_beam(), FLASH_ENERGY)
+	node.material_override = _flash_glow
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(node)
 	node.global_position = at
 	_flashes.append({"node": node, "left": def.fork_flash_s})
@@ -346,3 +371,24 @@ func _finish_if_done() -> void:
 	_done = true
 	finished.emit(landed)
 	queue_free()
+
+
+static func _effects_bus() -> StringName:
+	return SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
+
+
+static func _sfx_stream(method_name: String) -> AudioStreamWAV:
+	if _sfx_streams.has(method_name):
+		return _sfx_streams[method_name]
+	var stream: AudioStreamWAV = null
+	var sfx_cls: Script = SfxSynth
+	for info in sfx_cls.get_script_method_list():
+		if info.get("name", "") == method_name:
+			var req: int = info.get("args", []).size() - info.get("default_args", []).size()
+			if req == 0:
+				var made: Variant = sfx_cls.call(method_name)
+				if made is AudioStreamWAV:
+					stream = made
+			break
+	_sfx_streams[method_name] = stream
+	return stream

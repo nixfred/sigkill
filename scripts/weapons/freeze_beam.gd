@@ -24,9 +24,9 @@ const CORE_R := 0.008
 const SHEATH_R := 0.032
 const BREATH := 0.18
 const BREATH_HZ := 5.0
-## Energies of the core and the sheath.
-const CORE_ENERGY := 3.0
-const SHEATH_ENERGY := 1.8
+## Energies of the core and the sheath (tamed slightly to preserve crisp ice readability without whiteout).
+const CORE_ENERGY := 2.3
+const SHEATH_ENERGY := 1.4
 ## The shards: how many ride the beam, how far out they turn, how fast they travel (metres a second), how
 ## many turns of the helix a metre of beam holds, how fast it turns (a second), their size.
 const SHARDS := 18
@@ -37,10 +37,10 @@ const SHARD_TURNS := 2.2
 const SHARD_SIZE := Vector3(0.016, 0.016, 0.06)
 ## The bloom where it ends: its radius and energy; brighter when it meets a target that freezes.
 const BLOOM_R := 0.09
-const BLOOM_ENERGY := 2.2
-const BLOOM_HIT := 1.6
+const BLOOM_ENERGY := 1.65
+const BLOOM_HIT := 1.35
 ## The shards' and the spray's glow.
-const SHARD_ENERGY := 1.6
+const SHARD_ENERGY := 1.3
 ## The spray where it ends: particles, life, speed.
 const SPRAY := 24
 const SPRAY_S := 0.4
@@ -65,6 +65,7 @@ var _strength := 0.0
 var _struck := false
 var _clock := 0.0
 var _fed := 0
+var _last_share := -1.0
 
 
 func _init() -> void:
@@ -106,11 +107,28 @@ func _ready() -> void:
 	_hiss = AudioStreamPlayer3D.new()
 	_hiss.name = "Hiss"
 	_hiss.stream = Sfx.freeze_hiss()
-	_hiss.bus = SettingsApply.EFFECTS
+	_hiss.bus = SettingsApply.EFFECTS if AudioServer.get_bus_index(SettingsApply.EFFECTS) >= 0 else &"Master"
 	_hiss.volume_db = linear_to_db(HISS_GAIN)
 	_hiss.unit_size = HISS_UNIT
 	add_child(_hiss)
 	_show(false)
+
+
+func _exit_tree() -> void:
+	if _hiss != null and is_instance_valid(_hiss):
+		_hiss.stop()
+
+
+## Resizes the beam's impact spray when Graphics -> Particles changes.
+func apply_quality() -> void:
+	var share := ParticleFx.share()
+	if share == _last_share:
+		return
+	_last_share = share
+	if _spray != null and is_instance_valid(_spray):
+		var want := maxi(4, roundi(SPRAY * share))
+		if _spray.amount != want:
+			_spray.amount = want
 
 
 ## The beam runs from `from` to `to` (world space) now; `struck` when it meets something it freezes.
@@ -129,7 +147,7 @@ func paint(skin: String) -> void:
 		mat.set_shader_parameter("hot", hot)
 	_shards.material_override = Palette.glow(light, SHARD_ENERGY)
 	_bloom.material_override = Palette.glow(light, BLOOM_ENERGY)
-	_spray.material_override = Palette.glow(light, SHARD_ENERGY)
+	_spray.material_override = Palette.unlit_glow(light, SHARD_ENERGY)
 
 
 func aim(from: Vector3, to: Vector3, struck: bool = false) -> void:
@@ -170,6 +188,8 @@ func strength() -> float:
 
 
 func _process(delta: float) -> void:
+	if _last_share != ParticleFx.share():
+		apply_quality()
 	if _strength <= 0.0:
 		return
 	_clock = fmod(_clock + delta, 3600.0)
@@ -287,11 +307,13 @@ func _make_spray() -> GPUParticles3D:
 	p.name = "Spray"
 	p.process_material = m
 	p.draw_pass_1 = cube
-	p.amount = maxi(1, roundi(SPRAY * ParticleFx.share()))
+	var share := ParticleFx.share()
+	_last_share = share
+	p.amount = maxi(4, roundi(SPRAY * share))
 	p.lifetime = SPRAY_S
 	p.local_coords = false
 	p.emitting = false
-	p.material_override = Palette.glow(light, SHARD_ENERGY)
+	p.material_override = Palette.unlit_glow(light, SHARD_ENERGY)
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	p.visibility_aabb = AABB(Vector3(-2.0, -2.0, -2.0), Vector3(4.0, 4.0, 4.0))
 	return p

@@ -152,10 +152,20 @@ func _open(rel: String, depth: int) -> void:
 				_queue.append([(rel + "/" if rel != "" else "") + str(d["name"]), depth + 1])
 		return
 	# Listed afresh: whatever a scan cut off mid-listing (another folder asked for first) is counted again from nothing,
-	# never twice.
+	# never twice. Drop stale descendant _done entries so rebuilt unscanned subfolders are scanned cleanly when entered.
+	var prefix := rel + "/" if rel != "" else ""
+	for k in _done.keys():
+		var ks := str(k)
+		if prefix == "":
+			if ks != "":
+				_done.erase(k)
+		elif ks.begins_with(prefix):
+			_done.erase(k)
 	n["own_files"] = 0
 	n["own_size"] = 0
 	n["more"] = 0
+	n["own_partial"] = false
+	n["partial"] = false
 	# Its subfolders from the cut-off listing (and anything listed under them since) were counted as nodes: they leave the
 	# count with it, or each interrupted scan of this folder would eat into nodes_most for good.
 	_nodes = maxi(_nodes - (FolderTree.count(n) - 1), 1)
@@ -168,6 +178,7 @@ func _open(rel: String, depth: int) -> void:
 	_dir = DirAccess.open(_abs(rel))
 	if _dir == null:
 		n["scanned"] = true
+		n["own_partial"] = true
 		n["partial"] = true
 		return
 	_dir.include_hidden = false
@@ -175,6 +186,7 @@ func _open(rel: String, depth: int) -> void:
 	if _dir.list_dir_begin() != OK:
 		_dir = null
 		n["scanned"] = true
+		n["own_partial"] = true
 		n["partial"] = true
 		return
 	_dir_rel = rel
@@ -218,6 +230,7 @@ func _read_entry() -> void:
 		var kind := FolderTree.kind_of_name(name)
 		_dir_node["kinds"][kind] = int(_dir_node["kinds"][kind]) + 1
 	if _dir_entries >= entries_most:
+		_dir_node["own_partial"] = true
 		_dir_node["partial"] = true
 		_dir_node["scanned"] = true
 		_close()
@@ -233,6 +246,7 @@ func _close() -> void:
 ## A cap cut the scan short: the folder being read is partial, what was still queued is known by name only.
 func _cut_short() -> void:
 	if not _dir_node.is_empty():
+		_dir_node["own_partial"] = true
 		_dir_node["partial"] = true
 		_dir_node["scanned"] = true
 	_close()

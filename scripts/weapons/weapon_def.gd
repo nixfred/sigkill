@@ -665,10 +665,15 @@ func seek_spread(aim_in: Vector3, shot_seed: int, count: int) -> PackedVector3Ar
 	return out
 
 
-## Forks each pellet line makes: as user, or with `root` (C22's overcharge) one generation more
-## as the tuning says.
+## Forks each pellet line makes: as user, or with `root` (C22's overcharge) at least one generation more
+## when the weapon's bounds allow (keeps sudo's extra fork even with the deep_fork mod equipped).
 func forks_for(root: bool) -> int:
-	return root_fork_generations if root else fork_generations
+	if not root:
+		return fork_generations
+	var want := maxi(root_fork_generations, fork_generations + 1)
+	if want <= FORK_GENERATIONS_LAST and pellets_after(want) <= FORK_PELLETS_LAST and fork_distance_m * want < fire_range:
+		return want
+	return root_fork_generations
 
 
 ## Damage of one fork() pellet of generation `gen` (0 the parent): each fork behind it takes

@@ -521,6 +521,12 @@ func _ready() -> void:
 	_paint_emitters()
 
 
+## Applies current graphics quality settings to continuous beam effects (chmod 000).
+func apply_beam_quality() -> void:
+	if _freeze_beam != null and is_instance_valid(_freeze_beam):
+		_freeze_beam.apply_quality()
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		_release_mouse()

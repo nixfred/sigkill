@@ -30,17 +30,26 @@ void vertex() {
 }
 
 void fragment() {
-	vec2 face = fract(UV * vec2(3.0, 2.0));
+	vec2 atlas = UV * vec2(3.0, 2.0);
+	ivec2 face_id = ivec2(floor(atlas));
+	vec2 face = fract(atlas);
 	vec2 f = abs(face * 2.0 - 1.0);
 	float e = max(f.x, f.y);
 	float fw = max(fwidth(e), 0.0001);
 	float edge = smoothstep(1.0 - edge_width - fw, 1.0 - edge_width, e);
 	ivec2 cell = ivec2(floor(face * cells));
-	float roll = float(pcg(uint(voxel & 0xffff) * 977u + uint(cell.x * 7 + cell.y * 131)) & 0xffffu) / 65535.0;
+	// Distinct per-face salt so all 6 cube faces dissolve with unique cutout patterns.
+	uint face_salt = uint((face_id.x + face_id.y * 3) & 0x7) * 193u;
+	float roll = float(pcg(uint(voxel & 0xffff) * 977u + face_salt + uint(cell.x * 7 + cell.y * 131)) & 0xffffu) / 65535.0;
 	// Cells drop out as the fade falls; an edge holds on longest.
-	if (roll > tint.a * (1.0 + 0.6 * edge) * 1.15) {
+	float thresh = tint.a * (1.0 + 0.6 * edge) * 1.15;
+	if (roll > thresh) {
 		discard;
 	}
-	ALBEDO = tint.rgb * energy * mix(face_share, edge_boost, edge);
+	// Incandescent burn rim right along the dissolve frontier as each digital shard melts away.
+	float melt = (1.0 - smoothstep(0.0, 0.14, thresh - roll)) * step(tint.a, 0.96);
+	vec3 hot_rim = mix(tint.rgb, vec3(1.0, 0.95, 0.88), 0.72);
+	vec3 base_col = tint.rgb * mix(face_share, edge_boost, edge);
+	ALBEDO = (base_col + hot_rim * melt * 2.2) * energy;
 	ALPHA = tint.a;
 }

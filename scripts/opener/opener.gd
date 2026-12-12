@@ -221,10 +221,11 @@ var _keys_struck := 0
 var _dare_typed := 0
 
 ## Skipping (C42): the intro's own Esc menu and its hold-to-skip, whether it is paused in that menu, and how long
-## Space has been held.
+## Space (or pad A) has been held.
 var _menu: IntroMenu
 var _paused := false
 var _space_down := false
+var _pad_hold_down := false
 var _hold_s := 0.0
 
 static var _sounds := {}
@@ -454,6 +455,7 @@ func pause() -> void:
 		return
 	_paused = true
 	_space_down = false
+	_pad_hold_down = false
 	_hold_s = 0.0
 	_menu.set_hold(0.0)
 	_hold_sounds(true)
@@ -687,7 +689,7 @@ func _process(delta: float) -> void:
 	_menu.step(real)
 	if _paused:
 		return
-	if _space_down:
+	if _space_down or _pad_hold_down:
 		_hold_s += real
 		_menu.set_hold(hold_share())
 		if _hold_s >= IntroMenu.HOLD_S:
@@ -739,7 +741,7 @@ func _step_crash() -> void:
 			_terminal.visible = true
 			_screen.visible = true
 			_event("terminal")
-	if _phase == Phase.BLACK and _fall == null:
+	if (_phase == Phase.BLACK or _phase == Phase.TERMINAL) and _taken and _fall == null:
 		_build_machine()
 	if _hum.playing:
 		var away := 1.0 - smoothstep(_t.shrink_at, _t.fall_at - 2.0, _elapsed)
@@ -899,6 +901,10 @@ func _step_machine(delta: float) -> void:
 	if _phase == Phase.FORGE and _elapsed >= _t.fire_from:
 		_phase = Phase.FIRE
 	if _phase == Phase.REVEAL or _phase == Phase.FALL or _phase == Phase.LANDED or _phase == Phase.LINK or _phase == Phase.COPY or _phase == Phase.FORGE or _phase == Phase.FIRE or (_phase == Phase.KILL and not _title.black()):
+		if _phase != Phase.REVEAL and InputMap.has_action("look_left") and InputMap.has_action("look_right") and InputMap.has_action("look_up") and InputMap.has_action("look_down"):
+			var stick := Input.get_vector("look_left", "look_right", "look_up", "look_down")
+			if stick.length_squared() > 0.001:
+				_look = TreeFall.add_look(_look, stick * delta * 260.0)
 		_look = TreeFall.settle_look(_look, delta)
 		var seeing := _look + PitBeat.scripted_look(_elapsed, _t)
 		_fall.pit_dim = smoothstep(_t.copy_at - 0.5, _t.copy_at + 2.5, _elapsed)
@@ -908,7 +914,7 @@ func _step_machine(delta: float) -> void:
 		_fall.fov_push = kick[2]
 		_fall.step(_elapsed, seeing)
 		_pit.step(_elapsed, seeing, _fall.eye())
-		_forge.step(_elapsed, _fall.eye())
+		_forge.step(_elapsed, _fall.eye(), delta)
 		var speed := _fall.speed_at(_elapsed)
 		if _wind.playing:
 			var k := clampf(speed / 40.0, 0.0, 1.0)
@@ -1193,6 +1199,7 @@ func _finish(skipped: bool) -> void:
 	_phase = Phase.DONE
 	_paused = false
 	_space_down = false
+	_pad_hold_down = false
 	_menu.close()
 	_menu.set_hold(0.0)
 	_event("skipped" if skipped else "done")
@@ -1229,6 +1236,8 @@ func _release() -> void:
 		if view != null:
 			view.visible = false
 			view.texture = null
+	if _screen_port != null:
+		_screen_port.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	if _fall != null:
 		if is_inside_tree() and get_viewport().size_changed.is_connected(_size_ports):
 			get_viewport().size_changed.disconnect(_size_ports)
@@ -1285,7 +1294,13 @@ func _input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if key != null and (key.keycode == KEY_SPACE or key.physical_keycode == KEY_SPACE) and not key.echo:
 		_space_down = key.pressed
-		if not key.pressed:
+		if not _space_down and not _pad_hold_down:
+			_hold_s = 0.0
+			_menu.set_hold(0.0)
+	var pad := event as InputEventJoypadButton
+	if pad != null and pad.button_index == JOY_BUTTON_A:
+		_pad_hold_down = pad.pressed
+		if not _space_down and not _pad_hold_down:
 			_hold_s = 0.0
 			_menu.set_hold(0.0)
 	if (key != null and key.pressed and not key.echo) or (event is InputEventMouseButton and event.pressed) or (event is InputEventJoypadButton and event.pressed):
@@ -1302,6 +1317,11 @@ static func _is_escape(event: InputEvent) -> bool:
 	var key := event as InputEventKey
 	if key != null:
 		return key.pressed and not key.echo and (key.keycode == KEY_ESCAPE or key.physical_keycode == KEY_ESCAPE)
+	var pad := event as InputEventJoypadButton
+	if pad != null and pad.pressed and pad.button_index == JOY_BUTTON_START:
+		return true
+	if InputMap.has_action("release_mouse") and event.is_action_pressed("release_mouse"):
+		return true
 	return event.is_action_pressed("ui_cancel")
 
 

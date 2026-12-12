@@ -95,12 +95,12 @@ func _pose(t: float, _delta: float) -> void:
 		var at := middle + Vector3(0.0, 0.05, z)
 		var m := _lens_m * (1.0 + 0.5 * tell + 0.3 * snap)
 		orient(_lenses[e], at, Vector3(0.0, 0.0, -1.0 if e == 0 else 1.0), m * 0.8, m)
-		brighten(_lenses[e], 1.8 + 0.5 * sin(t * 3.0 + e) + 3.0 * tell + 2.0 * snap + 1.5 * hurt)
+		brighten(_lenses[e], minf(1.25 + 0.3 * sin(t * 3.0 + e) + 1.35 * tell + 0.95 * snap + 0.65 * hurt, 3.2))
 		var off := Vector3(0.12 * sin(t * 9.0 + e * 2.0), 0.08 * cos(t * 7.0 + e), 0.0) * (1.0 if fmod(t * 3.0 + e, 1.0) < 0.6 else 0.0)
 		orient(_ghosts[e], at + off + Vector3(0.0, 0.0, 0.05 * (1.0 if e == 1 else -1.0)), Vector3.BACK, m * 0.7, m * 0.9)
-		brighten(_ghosts[e], 0.8 + 1.4 * tell)
+		brighten(_ghosts[e], minf(0.65 + 0.85 * tell, 1.8))
 		orient(_rings[e], middle + Vector3(0.0, 0.0, z * 0.85), Vector3.BACK, 0.08, JAW_R * 1.7)
-		brighten(_rings[e], 1.0 + 1.5 * tell)
+		brighten(_rings[e], minf(0.8 + 0.95 * tell, 2.0))
 	# Legs gripping the cable fore and aft, two a side at each end, flexing as it pulls on the stream.
 	for k in 8:
 		var side := -1.0 if k % 2 == 0 else 1.0
@@ -117,7 +117,7 @@ func _pose(t: float, _delta: float) -> void:
 		var root := middle + Vector3(side * 0.2, JAW_R * 0.9, -0.25 + 0.5 * float(k >> 1))
 		var tip := root + Vector3(side * 0.35, 0.55 + 0.1 * sin(t * 5.0 + k), -0.4 + 0.15 * sin(t * 3.0 + k * 1.3))
 		bone(_feelers[k], root, tip, 0.025)
-		brighten(_feelers[k], 1.0 + 1.6 * tell)
+		brighten(_feelers[k], minf(0.85 + 0.95 * tell, 2.0))
 
 
 func _muzzle() -> Vector3:

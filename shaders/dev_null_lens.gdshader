@@ -33,6 +33,7 @@ void vertex() {
 }
 
 void fragment() {
+	vec2 uv_per_px = vec2(dFdx(UV.x), dFdy(UV.y));
 	vec2 p = (UV - 0.5) * 2.0;
 	float r = length(p);
 	if (r > 1.0) {
@@ -44,16 +45,19 @@ void fragment() {
 	// The bend: the source a point lens shows here, eased back to the plain view at the disc's edge.
 	float beta = r - e * e / max(r, 0.0001);
 	float bent = mix(beta, r, smoothstep(0.55, 1.0, r));
-	vec2 uv_per_px = vec2(dFdx(UV.x), dFdy(UV.y));
-	vec2 px = (dir * (bent - r) * 0.5) / max(abs(uv_per_px), vec2(1e-6)) * sign(uv_per_px);
+	vec2 uv_sign = vec2(uv_per_px.x < 0.0 ? -1.0 : 1.0, uv_per_px.y < 0.0 ? -1.0 : 1.0);
+	vec2 px = (dir * (bent - r) * 0.5) / max(abs(uv_per_px), vec2(1e-6)) * uv_sign;
 	vec2 at = SCREEN_UV + px / VIEWPORT_SIZE;
 	vec3 seen = textureLod(screen_texture, clamp(at, vec2(0.001), vec2(0.999)), 0.0).rgb;
 	// Light near the ring is drawn out and dimmed a little, as light skimming the hole is.
 	seen *= mix(0.55, 1.0, smoothstep(s, e * 1.6, r));
 	float angle = atan(p.y, p.x);
-	float ring = exp(-pow((r - s * 1.06) / (0.012 + 0.01 * size_now), 2.0));
-	float swirl = noise1(angle * 3.0 + flow * 2.4) * 0.6 + noise1(angle * 9.0 - flow * 5.0) * 0.4;
-	float halo_band = exp(-pow((r - halo * size_now) / (0.035 * size_now + 0.004), 2.0)) * (0.45 + 0.75 * swirl);
+	float ring_d = (r - s * 1.06) / (0.012 + 0.01 * size_now);
+	float ring = exp(-(ring_d * ring_d));
+	// Integer angular harmonics wrap seamlessly across -PI/+PI with zero branch-cut seam.
+	float swirl = 0.5 + 0.30 * sin(angle * 3.0 + flow * 2.4) + 0.14 * sin(angle * 6.0 - flow * 3.8 + 1.1) + 0.06 * cos(angle * 9.0 - flow * 5.0);
+	float halo_d = (r - halo * size_now) / (0.035 * size_now + 0.004);
+	float halo_band = exp(-(halo_d * halo_d)) * (0.45 + 0.75 * swirl);
 	vec3 color = seen + ring_color.rgb * ring * energy * 1.2 + halo_color.rgb * halo_band * energy * 0.7;
 	// The shadow: nothing comes back from it.
 	float black = 1.0 - smoothstep(s * 0.96, s * 1.02, r);
