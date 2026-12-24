@@ -40,11 +40,136 @@ static void checkArsenal()
     assert(shapes.size() == 13);
 }
 
+static void checkIce()
+{
+    Session s;
+    s.begin(0, true);
+    s.nextJob = 1000;
+    s.clock = 15;
+    s.tick(.01, {});
+    assert(s.pickups.size() == 1 && s.pickups[0].slot == 0);
+    s.player = s.pickups.front().pos;
+    s.tick(.01, {});
+    assert(s.programs[0] == 2 && s.pickups.empty());
+    s.player = {-24, 0, 0};
+    for (auto& w : story()[5].waves)
+        if (w.kind == "black")
+            s.spawn(w, 0);
+    assert(s.enemies.size() == 1);
+    auto& e = s.enemies.front();
+    e.pos = {-23, 0, 2.2};
+    for (int i = 0; i < 120; i++)
+    {
+        s.tick(.05, {});
+        assert(!s.dead);
+        Geometry view;
+        view.daemon(e, s);
+        for (auto& p : view.parts)
+            assert(std::isfinite(p.p.len() + p.size.len()) && p.size.x > 0 && p.size.y > 0 && p.size.z > 0);
+    }
+    assert(s.blackout == 1 && e.tell < .001);
+    s.hurt = 1;
+    Session fatal = s;
+    fatal.tick(.05, {});
+    fatal.tick(.05, {});
+    assert(fatal.dead);
+    e.pos = {-20, 0, 2.2};
+    s.tick(.01, {});
+    s.damage(e, 10000, 2);
+    s.damage(e, 500, -2);
+    assert(e.hp == 9999 && e.seals == 2);
+    s.breaker = 1;
+    s.runBreaker();
+    assert(s.exploit == 6 && !s.programs[1]);
+    s.breaker = 0;
+    s.runBreaker();
+    assert(s.programs[0] == 2);
+    for (int i = 0; i < 8; i++)
+        s.tick(.05, {});
+    s.runBreaker();
+    s.damage(e, 100, -2);
+    assert(!s.dead && e.seals == 1 && e.mend == 12 && e.reel > 0 && s.programs[0] == 1);
+    Session repair = s;
+    repair.cloak = 20;
+    for (int i = 0; i < 241; i++)
+        repair.tick(.05, {});
+    assert(repair.enemies.front().seals == 2);
+    for (int i = 0; i < 28; i++)
+        s.tick(.05, {});
+    assert((s.eye() - e.pos).len() > 4.5);
+    s.runBreaker();
+    assert(s.programs[0] == 1);
+    while ((s.eye() - e.pos).len() > 4.5 && !s.dead && s.exploit > 0)
+        s.tick(.05, {});
+    s.runBreaker();
+    assert(e.hp <= 0 && s.kills == 1 && s.programs[0] == 0);
+    for (int i = 0; i < 31; i++)
+        s.tick(.05, {});
+    assert(!s.dark && s.blackout == 0);
+    s.breaker = 2;
+    s.runBreaker();
+    assert(s.cloak == 5);
+    Input fire;
+    fire.fire = true;
+    s.tick(.05, fire);
+    assert(s.cloak <= 0);
+    for (int i = 0; i < 8; i++)
+        s.tick(.05, {});
+    s.breaker = 3;
+    s.runBreaker();
+    s.tick(.05, {});
+    assert(s.decoy > 0 && s.ghost.x > s.player.x);
+}
+
+static void checkAudit()
+{
+    Session s;
+    s.begin(0, true);
+    s.nextJob = 1000;
+    s.spawn(story()[0].waves[0], 0);
+    s.spawn(story()[1].waves[7], 0);
+    s.spawn(story()[2].waves[0], 0);
+    s.spawn(story()[2].waves[0], 1);
+    auto& foes = s.enemies;
+    assert(foes[1].parent == foes[0].pid() && foes[2].parent == foes[0].pid() && foes[3].parent == foes[2].pid());
+    Input visor;
+    visor.audit = true;
+    s.tick(.01, visor);
+    assert(s.audit);
+    Session mission = s;
+    mission.arena = false;
+    mission.sever(mission.enemies[0]);
+    assert(mission.enemies[1].parent == 1 && mission.enemies[1].fuse == 0);
+    s.damage(foes[0], 10000, 0);
+    for (int i = 0; i < 8; i++)
+        s.tick(.05, {});
+    assert(foes.size() == 3);
+    s.tick(.05, {});
+    assert(foes.size() == 1 && foes[0].fuse > 0);
+    for (int i = 0; i < 9; i++)
+        s.tick(.05, {});
+    assert(foes.empty() && s.kills == 1 && s.rail == 1);
+    for (auto type : {"pulse", "sink", "spawn", "derezz", "sever", "rail", "incoming", "shotgun", "shot"})
+        s.addFx({1, 0, 2}, {1, 0, 5}, type, .42);
+    for (double phase : {1., .5, .001})
+    {
+        for (auto& fx : s.effects)
+            fx.left = phase * fx.duration;
+        Geometry view;
+        view.animate(s, 0, false);
+        for (auto& p : view.parts)
+            assert(std::isfinite(p.p.len() + p.size.len() + p.pitch + p.yaw + p.roll) && p.size.x > 0 &&
+                   p.size.y > 0 && p.size.z > 0);
+    }
+}
+
 // Exercise mission triggers deterministically, without depending on enemy aim or player pathfinding.
 // Use the public movement and weapon inputs for the independent combat checks below.
 int main()
 {
     checkArsenal();
+    checkIce();
+    checkAudit();
     assert(story().size() == 7 && arsenal().size() == 13 && credits().size() == 20);
     int goals = 0, logs = 0, lines = 0, waves = 0;
     for (int i = 0; i < 7; i++)

@@ -45,7 +45,7 @@ static Input control(const Session& s)
         if (focus->kind() == "node" && s.rail == 3)
             in.slot = 2;
         in.fire = true;
-        if (focus->kind() == "wall" && aim.len() < 6 && s.budget)
+        if (focus->kind() == "wall" && aim.len() < 4.5 && s.programs[0])
             in.breaker = true;
         if (g.kind == "kill" && aim.len() > 8)
             travel = aim.flat().unit();

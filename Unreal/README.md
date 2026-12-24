@@ -6,7 +6,7 @@ An experimental native Linux port of the single-player game. This directory is a
 
 Open [the gallery](../docs/unreal.html) from a local checkout in Brave. Use the arrow keys to move between scenes, **G** to switch between the concept and the geometry, **F** for fullscreen, and click the image to hide the interface.
 
-The five concept images are AI-generated targets. The comparison images show the C++ scene geometry posed using an offline CPU renderer with test lighting. Neither set is a capture of the Unreal runtime. The [prompts](../docs/media/unreal/prompts.txt) document the intended look.
+The seven concept images are AI-generated targets. The comparison images show the C++ scene geometry posed using an offline CPU renderer with test lighting. Neither set is a capture of the Unreal runtime. The [prompts](../docs/media/unreal/prompts.txt) document the intended look.
 
 ## Scope
 
@@ -36,8 +36,14 @@ Initialize the generated assets once with the editor before cooking. Use an unat
 
 ```bash
 editor="$UE/Engine/Binaries/Linux/UnrealEditor"
-"$editor" "$project" -run=DerivedDataCache -nullrhi -nosound -unattended -nop4 -nosplash -stdout
+"$editor" "$project" -run=DerivedDataCache -StartupOnly -nullrhi -nosound -unattended -nop4 -nosplash -stdout
 ls -lh Unreal/Content/Generated/
+```
+
+For a development check without graphics, the following command loads all seven districts and the arena with the Unreal pawn. Check the log for `SIGKILL smoke passed all 7 missions and arena`. This checks the content, instance counts and simulation with no save writes. It cannot check shader compilation, frame rate or the appearance of the renderer.
+
+```bash
+"$editor" "$project" -game -SigkillSmoke -nullrhi -nosound -unattended -nop4 -nosplash -stdout -benchmark -fps=60 -seconds=10
 ```
 
 A rendered interactive session needs a Vulkan SM6 capable system. Start it from a terminal on that system once the editor and assets are ready.
@@ -67,10 +73,17 @@ For a standalone development build, run the following after asset generation. It
 | Mouse wheel, Q | Cycle and swap back |
 | F, Z, V | SIGSTOP, sudo and code-rain vision |
 | Y, U | Choose and run an ICEbreaker |
+| I | Toggle Audit Trail and reveal process ancestry |
 | Tab, R | Inspect processes and restart the mission |
 | Esc | Open or leave the session menu |
 | Menu Up or Down, Enter | Select and launch a mission or the free arena |
 | Menu Left or Right | Change engine quality from Low through Cinematic |
+
+## Surviving Black ICE
+
+Black ICE gives you six seconds to get clear. Its two rings show the remaining seals. Normal fire cannot break them. Stock a second brute charge from a pickup, run exploit, then use brute twice within 4.5 m. Keep outside the 1.65 m contact radius. Wait for the recoil to end before striking again. The first seal repairs after 12 seconds. You can also escape. Cloak breaks on firing and decoy draws nearby enemies toward the landing spot.
+
+In the free arena, Audit Trail can burn a link through a group of child processes, taking 0.42 seconds per link. Only the original kill grants resources. Mission scripts retain control of required enemies. The process IDs are fictional.
 | Menu O, Q | Replay the opener or quit |
 | Enter after a mission | Advance after the closing dialogue or retry after death |
 

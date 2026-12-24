@@ -5,6 +5,7 @@
 #include "Engine/Font.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameUserSettings.h"
+#include "Misc/ConfigCacheIni.h"
 
 namespace
 {
@@ -88,7 +89,7 @@ void AGridHUD::DrawHUD()
         TextBlock(TEXT("WASD   move       Mouse   look\nLMB   fire       RMB   aim       E   reload\n1 to 9   "
                        "arsenal       Shift + 1 to 4   bank 2\nWheel   cycle       Q   last weapon\nSpace   jump  "
                        "     C   slide       X   crouch\nV   scan       F   SIGSTOP       Z   sudo\nY   select "
-                       "breaker       U   activate\nR   restart       Tab   processes"),
+                       "breaker       U   activate\nR   restart       Tab   processes       I   Audit Trail"),
                   825, 300, 60, White);
         if (auto* Settings = UGameUserSettings::GetGameUserSettings())
         {
@@ -101,7 +102,10 @@ void AGridHUD::DrawHUD()
         Label(TEXT("Up / Down    select        Enter    launch        Esc    resume        O    opener        Q   "
                    " quit"),
               95, 795, Teal);
-        Label(TEXT("0.1.0   /   LINUX"), 1300, 795, White, .85f);
+        FString Version;
+        GConfig->GetString(TEXT("/Script/EngineSettings.GeneralProjectSettings"), TEXT("ProjectVersion"), Version,
+                           GGameIni);
+        Label(Version + TEXT("   /   LINUX"), 1300, 795, White, .85f);
         return;
     }
     if (Pawn->Roll >= 0)
@@ -182,12 +186,41 @@ void AGridHUD::DrawHUD()
         }
         Label(Name, X, Y, Tint, .9f, true);
     };
+    const TCHAR* Types[] = {TEXT("brute"), TEXT("exploit"), TEXT("cloak"), TEXT("decoy")};
+    if (S.audit)
+        Label(TEXT("I    AUDIT TRAIL    /    @QuantaCortex"), 55, 147, Teal, .86f);
+    if (S.arena)
+        Label(FString::Printf(TEXT("ARENA    /    ROUND %02d    %.0fs"), S.arenaRound, S.nextRound - S.clock), 55,
+              44, Teal);
+    for (const auto& Item : S.pickups)
+        Mark(Item.pos + sk::V{0, 0, 2.1}, FString::Printf(TEXT("+ %s"), Types[Item.slot]), Amber, false);
     for (auto& E : S.enemies)
     {
-        const bool See = S.scan || S.ping > 0 || S.relevant(E);
-        if (See)
+        if (E.kind() == "black")
+        {
+            Rect(850, 29, 715, 110);
+            Rect(850, 29, 4, 110, Red);
+            Label(E.tell > 0 ? FString::Printf(TEXT("BLACK ICE    /    %.1f s"), E.tell)
+                             : FString::Printf(TEXT("BLACK ICE    /    %d SEAL%s"), E.seals,
+                                               E.seals == 1 ? TEXT("") : TEXT("S")),
+                  875, 40, Red, 1.13f);
+            Label(E.mend > 0 ? FString::Printf(TEXT("Seal repairs in %.1fs"), E.mend)
+                             : FString(TEXT("Keep clear. Contact kills.")),
+                  875, 74, White);
+            Label(TEXT("Y   select     U   use     /     exploit, then brute twice within 4.5 m"), 875, 105, Amber,
+                  .86f);
+        }
+        if (S.audit)
+        {
+            FString Tag = FString::Printf(TEXT("%s  #%d"), *Txt(E.kind()), E.pid());
+            if (E.parent)
+                Tag += FString::Printf(TEXT("  < %d"), E.parent);
+            Tag += E.asleep ? FString(TEXT("  SLEEP")) : FString::Printf(TEXT("  %.0f HP"), E.hp);
+            Mark(E.pos + sk::V{0, 0, E.rad + .3}, Tag, E.fuse > 0 ? Red : Teal, S.relevant(E));
+        }
+        else if (S.scan || S.ping > 0 || S.relevant(E) || E.kind() == "black")
             Mark(E.pos + sk::V{0, 0, E.rad + .3}, Txt(E.wave->tag.empty() ? E.kind() : E.wave->tag),
-                 S.scan ? Teal : Amber, S.relevant(E));
+                 S.scan ? Teal : Amber, S.relevant(E) || E.kind() == "black");
     }
     if (!S.arena)
     {
@@ -244,9 +277,17 @@ void AGridHUD::DrawHUD()
         if (j == S.weapon)
             Rect(57 + j * 81, 863, 51, 3, Teal);
     }
-    const TCHAR* Types[] = {TEXT("brute"), TEXT("exploit"), TEXT("cloak"), TEXT("decoy")};
     if (S.skills.count("breakers"))
-        Label(FString::Printf(TEXT("Y / U    %s    x%d"), Types[S.breaker], S.budget), 1240, 837, Amber, .9f);
+    {
+        Label(FString::Printf(TEXT("Y / U    %s    x%d"), Types[S.breaker], S.programs[S.breaker]), 1240, 837,
+              Amber, .9f);
+        int Row = 0;
+        const double Active[] = {0, S.exploit, S.cloak, S.decoy};
+        for (int Index = 1; Index < 4; Index++)
+            if (Active[Index] > 0)
+                Label(FString::Printf(TEXT("%s   %.1fs"), Types[Index], Active[Index]), 1280, 740 - 29 * Row++,
+                      Teal);
+    }
     if (S.jammed)
         Label(TEXT("ICE   /   jammed"), CX, CY + 63, Amber, 1, true);
     for (int Side : {-1, 1})
@@ -263,7 +304,7 @@ void AGridHUD::DrawHUD()
         {
             if (j == 17)
                 break;
-            Label(FString::Printf(TEXT("%05d      %s       %.0f"), E.serial, *Txt(E.kind()), E.hp), 520,
+            Label(FString::Printf(TEXT("%05d      %s       %.0f"), E.pid(), *Txt(E.kind()), E.hp), 520,
                   205 + 29 * j++, White);
         }
     }

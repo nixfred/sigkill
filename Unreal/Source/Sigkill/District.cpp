@@ -21,7 +21,10 @@ void Geometry::district(const Session& s)
     Skin edge = s.level == 6 ? Gold : accent;
     const char* marquee[] = {"SCHED / 01", "LAST LOGIN",        "WHILE TRUE", "ACCESS DENIED",
                              "CRONTAB -L", "OLDEST / TTY NONE", "LOAD 99"};
-    sign({31, 0, s.floor(31) + 6.8}, 0, marquee[s.level], .24, s.level == 3 ? Gold : edge);
+    if (s.level == 4 || s.level == 5)
+        sign({27, -12, s.floor(27) + 4.7}, -.23, marquee[s.level], .106, s.level == 4 ? Gold : Rose);
+    else
+        sign({31, 0, s.floor(31) + 6.8}, 0, marquee[s.level], .24, s.level == 3 ? Gold : edge);
     for (int j = 0; j < 6; j++)
     {
         int side = j % 2 ? 1 : -1;
@@ -45,7 +48,8 @@ void Geometry::district(const Session& s)
             if (wet && j % 9 == 0)
             {
                 for (int slat = 0; slat < 6; slat++)
-                    box(p + X * (slat * .15 - .4) + Z * ((slat * .15 - .4) * dh), {.064, .5, .014}, Night, 0, tilt);
+                    box(p + X * (slat * .15 - .4) + Z * ((slat * .15 - .4) * dh), {.064, .5, .014}, Night, 0,
+                        tilt);
             }
         }
         for (int k : {-1, 1})
@@ -103,6 +107,8 @@ void Geometry::district(const Session& s)
     for (int i = -28; i <= 28 && !wet && !cache && s.level != 6; i += s.level == 3 ? 4 : 8)
     {
         double h = s.floor(i);
+        if (s.level == 4 && i > 10)
+            continue;
         for (int k : {-1, 1})
         {
             V a = {double(i), 18. * k, h}, b = a + Z * 10, c = b - Y * (k * 7) + Z * 7;
@@ -137,8 +143,145 @@ void Geometry::district(const Session& s)
             hoop({17.68, 0, 11}, Y, Z, 6 + i * 1.2, .057, Jade, 4, i * .14);
         }
     }
+    if (s.level == 5)
+    {
+        V hub = {35.4, 0, 1.8};
+        for (int rib = 0; rib < 8; rib++)
+        {
+            double rx = -24. + rib * 8., rz = s.floor(rx) + 12.6;
+            box({rx, 0, rz}, {.72, 37., .55}, Obsidian);
+            box({rx, 0, rz - .32}, {.2, 36.6, .08}, Chrome);
+            box({rx, 0, rz - .41}, {.12, 35.8, .06}, rib % 2 ? accent : Gold);
+            for (int side : {-1, 1})
+                strut({rx, side * 17.8, rz - 2.6}, {rx, side * 14.5, rz - .2}, .22, Night);
+        }
+        for (int side : {-1, 1})
+        {
+            for (int bay = 0; bay < 7; bay++)
+                for (int lane = 0; lane < 3; lane++)
+                {
+                    double x0 = -24. + bay * 8., ly = side * (4.2 + lane * 4.6), lift = 11.1 + lane * .75;
+                    V p0 = {x0, ly, s.floor(x0) + lift}, p1 = {x0 + 8., ly, s.floor(x0 + 8.) + lift};
+                    strut(p0, p1, .46 - lane * .05, Obsidian);
+                    strut(p0 - Z * .28, p1 - Z * .28, .07, lane == 1 ? Gold : (lane == 2 ? Ice : accent));
+                    strut(p0 - Z * .36, p1 - Z * .36, .05, Chrome);
+                    if (lane >= 2)
+                        continue;
+                    double cy = side * (2.3 + lane * 4.4), sag = 1.15 + .32 * ((bay + lane) % 3);
+                    auto cableAt = [&](double u)
+                    {
+                        double cx = x0 + 8. * u;
+                        return V{cx, cy, s.floor(cx) + 11.4 - 4. * sag * u * (1. - u)};
+                    };
+                    for (int seg = 0; seg < 10; seg++)
+                        strut(cableAt(seg / 10.), cableAt((seg + 1) / 10.), .055, Night);
+                    for (int drop = 1; drop <= 3; drop++)
+                    {
+                        V low = cableAt(drop * .25);
+                        strut(low, {low.x, cy, s.floor(low.x) + 12.3}, .024, Chrome);
+                        box(low + Z * .06, {.16, .12, .12}, drop == 2 ? edge : Ice);
+                    }
+                }
+            for (int idx = 0; idx < 12; idx++)
+            {
+                double sx = -24. + idx * 4.6, sy = side * (side > 0 ? 19.6 : 20.6), base = s.floor(sx);
+                double height = 10.5 + ((idx * 7 + (side > 0 ? 3 : 1)) % 5) * 1.35;
+                for (double dx : {-1.5, 1.5})
+                    box({sx + dx, sy, base + height * .5}, {.42, 2.2, height}, Night);
+                for (int tier = 0; tier < 6; tier++)
+                {
+                    if ((idx + tier) % 5 == 0)
+                        continue;
+                    double skew = ((idx + tier + side) % 3 - 1) * .085;
+                    V shelf = {sx, sy - side * (.55 + ((idx * 3 + tier) % 4 == 0 ? .45 : 0.)),
+                               base + 1.2 + tier * 1.55};
+                    box(shelf, {3.1, 1.3, .22}, Obsidian, skew * .5, skew, 0);
+                    box(shelf - Y * (side * .68), {2.85, .07, .1}, tier % 3 == 0 ? Chrome : Ice, 0, skew, 0);
+                    if ((idx + tier) % 2 == 0)
+                        box(shelf + Z * .38, {2.2, .95, .48}, Tile, skew * .4, skew, 0);
+                    if (tier == 4)
+                        box(shelf - Y * (side * .72) + Z * .14, {2.6, .06, .08}, side > 0 ? Rose : Gold);
+                }
+            }
+            V roller = {34.8, side * 11.4, -3.2};
+            hoop(roller, Y, Z, .75, .22, Chrome, 16);
+            strut(hub + Y * (side * 9.9), roller + Z * .4, .22, Obsidian);
+            box({34.8, side * 11.4, -6.4}, {.18, .9, 6.2}, Night);
+            box({34.68, side * 11.4, -6.4}, {.06, .16, 6.1}, side > 0 ? Rose : Gold);
+        }
+        box({38.2, 0, 4.}, {1.2, 42., 28.}, Obsidian);
+        for (int fin = -5; fin <= 5; fin++)
+        {
+            box({37.4, fin * 3.6, 4.}, {.35, .28, 26.}, Chrome);
+            if (std::abs(fin) >= 4)
+                box({37.1, fin * 3.6, 4.}, {.14, .18, 24.}, fin % 2 ? edge : Gold);
+        }
+        struct Ring
+        {
+            double dx, r, w;
+            Skin skin;
+            int n;
+        };
+        for (const Ring& ring : std::array<Ring, 6>{{{0, 10.2, .38, Chrome, 48},
+                                                     {0, 9.5, .52, Obsidian, 48},
+                                                     {.2, 8.2, .65, Night, 40},
+                                                     {.2, 6.7, .55, Obsidian, 36},
+                                                     {-.1, 5.1, .2, edge, 36},
+                                                     {-.2, 2.3, .32, Chrome, 24}}})
+            hoop(hub + X * ring.dx, Y, Z, ring.r, ring.w, ring.skin, ring.n);
+        box(hub - X * .35, {1.3, 2.2, 2.2}, Gold);
+        box(hub - X * 1.05, {.35, .95, .95}, Ice);
+        for (int spoke = 0; spoke < 6; spoke++)
+        {
+            double ang = spoke * tau / 6. + .22;
+            V radial = Y * cos(ang) + Z * sin(ang);
+            strut(hub + radial * 2.2 - X * .15, hub + radial * 9.8 - X * .15, .36, Chrome);
+            box(hub + radial * 6.2 - X * .38, {.14, .28, 1.35}, spoke % 2 ? Gold : accent, 0, 0, ang);
+        }
+    }
     if (s.level == 4)
     {
+        // Cron regulator, aligned with the root gate. Its minute hand moves in animate().
+        V hub{27, 0, 12};
+        for (int i = 0; i < 6; i++)
+        {
+            double radius = 8.8 - i * .29;
+            hoop(hub + X * (i * .08), Y, Z, radius, .30, i == 1 || i == 5 ? Gold : Chrome, 80);
+        }
+        for (int i = 0; i < 60; i++)
+        {
+            double angle = tau * i / 60;
+            V radial = Y * sin(angle) + Z * cos(angle);
+            strut(hub - X * .19 + radial * (i % 5 ? 7.68 : 7.27), hub - X * .19 + radial * 8.45, i % 5 ? .1 : .21,
+                  Night);
+            if (i % 5 == 0)
+            {
+                strut(hub + X * .34 + radial * 2, hub + X * .34 + radial * 7.15, .24, Chrome);
+                box(hub + radial * 8.8, {.7, .56, .56}, Obsidian, 0, 0, angle);
+            }
+        }
+        for (int i = 0; i < 5; i++)
+            hoop(hub - X * .22, Y, Z, .87 + i * .29, .31, i % 2 ? Chrome : Gold, 32);
+        for (int k : {-1, 1})
+        {
+            V base = {26., k * 7., 0};
+            for (int j = 0; j < 18; j++)
+                hoop(base + Z * (3.55 + .22 * j), j % 2 ? X : Y, Z, .145, .048, Chrome, 8);
+            box(base + Z * 2.36, {.94, .94, 2.25}, Chrome);
+            for (int j = 0; j < 4; j++)
+                box(base + Z * (1.38 + j * .62), {1, 1, .09}, Gold);
+            V jamb = {23., k * 2.15, 0};
+            box(jamb + Z * 3.1, {1.1, .52, 6.2}, Night);
+            box(jamb + Z * 3.1 - X * .58, {.1, .15, 6.2}, Gold);
+            strut(jamb + Z * 6.2, V{23., 0, 8.4}, .54, Chrome);
+            for (int j = 0; j < 12; j++)
+            {
+                V post = {j * 3. - 15, k * 4.6, 0};
+                box(post + Z * .58, {.27, .35, 1.16}, Obsidian);
+                box(post + Z * .68 - X * .14, {.024, .098, .69}, Gold);
+                box(post + Z * .02, {2.98, .04, .03}, Gold);
+            }
+        }
         for (int k : {-1, 1})
             for (int n = 0; n < 18; n++)
             {
@@ -149,7 +292,7 @@ void Geometry::district(const Session& s)
                     box(p + Z * (h - j * .25) - Y * k, {2.3, .08, .1}, Gold);
             }
     }
-    for (int i = 0; i < city.cables; i++)
+    for (int i = 0; i < city.cables && s.level != 4; i++)
     {
         V a = {rnd() * 54 - 27, -18., 13 + rnd() * 4}, b = {a.x + rnd() * 12 - 6, 18., 13 + rnd() * 4};
         double sag = 2 + rnd() * 5;
@@ -264,8 +407,162 @@ void Geometry::daemon(const Foe& e, const Session& s)
                : k == "zombie"                               ? Gold
                : k == "swarm"                                ? Rose
                : k == "node" || k == "hunter" || k == "wall" ? Ice
-               : k == "black"                                ? Night
                                                              : Crimson;
+    if (k == "black")
+    {
+        auto sat = [](double v) { return std::clamp(v, 0.0, 1.0); };
+        double u = e.tell > 0 ? sat(1.0 - e.tell / 6.0) : 1.0;
+        double reelU = sat(e.reel / 1.2);
+        double ringU = sat(u / .28), plateU = sat((u - .14) / .42);
+        double spikeU = sat((u - .42) / .42), legU = sat((u - .38) / .46);
+        double sealU = sat((u - .74) / .26);
+        double reach = 1.65, seed = e.serial * 1.6180339;
+        bool exploitOn = s.exploit > 0, hitOn = e.flash > .02;
+
+        Skin blade = hitOn ? Obsidian : Night;
+        Skin plate = hitOn ? Chrome : Obsidian;
+        Skin cold = (e.frozen > 0 || e.confused > 0) ? hot : (exploitOn ? Arc : Ice);
+        Skin vein = hitOn || exploitOn ? Arc : Ice;
+
+        double shudder = reelU * .09;
+        V jitter =
+            f * (sin(t * 47.0) * shudder) + side * (cos(t * 53.0) * shudder) + Z * (sin(t * 61.0) * shudder * .5);
+        V ground{p.x, p.y, s.floor(p.x)};
+        V core = p + Z * (sin(t * 1.3 + seed) * .11 - reelU * .18) + jitter;
+        double sway = sin(t * .9 + seed) * .14;
+
+        if (ringU > .05)
+        {
+            double ringR = reach * (.82 + .18 * ringU);
+            double dashLen = (tau * ringR / 24.0) * .56 * ringU;
+            if (dashLen > .03)
+            {
+                for (int i = 0; i < 24; ++i)
+                {
+                    double ang = i * (tau / 24.0) + t * .09;
+                    V radial = dir(ang);
+                    V mark = ground + radial * ringR;
+                    mark.z = s.floor(mark.x) + .035;
+                    box(mark, {dashLen, .038, .022}, cold, ang + tau / 4.0);
+                    if (i % 3 == 0 && ringU > .18)
+                        box(mark - radial * .16, {.14 * ringU, .035, .02}, Night, ang);
+                }
+            }
+        }
+
+        if (plateU > .08)
+        {
+            double heartS = (.26 + .04 * sin(t * 2.4)) * plateU, innerS = .56 * plateU;
+            V lens = core + f * (.89 * plateU);
+            box(lens, {heartS, heartS, heartS}, vein, t * .7, .62, .45);
+            hoop(lens, side, Z, heartS, .034, cold, 12, t);
+            for (int i : {-1, 1})
+                strut(lens + side * (i * .23), lens + side * (i * .57) + Z * .19, .048, cold);
+            box(core, {innerS, innerS, innerS}, Night, a + t * .25, sway, .38);
+            box(core, {innerS * .92, innerS * .92, innerS * .92}, Obsidian, a - t * .2, -sway, -.35);
+
+            double spread = .76 + (1.0 - plateU) * 1.35 + reelU * .16;
+            for (int i = 0; i < 12; ++i)
+            {
+                double az = i * (tau / 12.0) + t * .18 + (i % 2 ? .13 : 0.0);
+                double el = (i % 2 ? .42 : -.42) + sin(t * 1.1 + i) * .06;
+                V nrm = dir(az, el);
+                double yawP = atan2(nrm.y, nrm.x), pitchP = atan2(nrm.z, nrm.flat().len());
+                double sW = .48 * plateU, sH = .64 * plateU, sT = .08 * plateU;
+                if (sT > .012)
+                {
+                    box(core + nrm * spread, {sT, sW, sH}, blade, yawP, pitchP, sway);
+                    box(core + nrm * (spread - .07), {sT * .85, sW * .76, sH * .82}, plate, yawP, pitchP, -sway);
+                    if (i % 2 == 0)
+                        box(core + nrm * (spread - .11), {.018, .022, sH * .88}, vein, yawP, pitchP, 0.0);
+                }
+            }
+        }
+
+        if (spikeU > .05)
+        {
+            double retract = 1.0 - .46 * reelU;
+            for (int i = 0; i < 18; ++i)
+            {
+                double el = std::asin(std::clamp(1.0 - 2.0 * (i + .5) / 18.0, -.95, .95));
+                double az = i * 2.3999632 + seed + t * .11;
+                V axis = dir(az, el);
+                double breath = .86 + .18 * sin(t * 1.35 + i * .71 + seed);
+                double len = (1.15 + .55 * std::abs(sin(i * 1.73 + seed))) * breath * spikeU * retract;
+                if (len > .08)
+                {
+                    double yawS = atan2(axis.y, axis.x), pitchS = atan2(axis.z, axis.flat().len());
+                    double baseR = .62 * plateU, ridge = .055 * spikeU + .015;
+                    box(core + axis * (baseR + len * .5), {len, .11 * spikeU + .015, .032}, blade, yawS, pitchS,
+                        i * .5 + sway);
+                    box(core + axis * (baseR + len * .34), {len * .68, ridge, ridge}, plate, yawS, pitchS,
+                        i * .5 - sway);
+                    if (i % 3 == 0)
+                        box(core + axis * (baseR + len * .52), {len * .86, .016, .016}, cold, yawS, pitchS, 0.0);
+                }
+            }
+        }
+
+        if (legU > .05)
+        {
+            for (int i = 0; i < 8; ++i)
+            {
+                double ang = i * (tau / 8.0) + a + .22 + sin(seed + i) * .08;
+                V radial = dir(ang);
+                double gait = sin(t * 2.2 + i * (tau / 4.0) + seed);
+                double lift = std::max(0.0, gait) * .18 * (1.0 - reelU);
+                double stepOut = reach * (.96 + .05 * cos(t * 2.2 + i * (tau / 4.0)));
+                V hip = core + radial * .68 - Z * .28;
+                V knee = hip + (ground + radial * (reach * 1.2) + Z * (2.39 + lift * .65) - hip) * legU;
+                V target = ground + radial * stepOut;
+                target.z = s.floor(target.x) + .04 + lift;
+                V foot = knee + (target - knee) * sat((legU - .25) / .75);
+                if ((knee - hip).len() > .05)
+                {
+                    strut(hip, knee, .17 * legU + .015, blade);
+                    strut(hip + (knee - hip) * .44, knee, .215 * legU + .02, plate);
+                }
+                if ((foot - knee).len() > .05)
+                {
+                    strut(knee, foot, .076 * legU + .015, plate);
+                    strut(knee, knee + (foot - knee) * .54, .135 * legU + .015, blade);
+                    strut(knee + radial * .12, knee + (foot - knee) * .31, .042, Chrome);
+                }
+                box(knee, {.14 * legU + .02, .09 * legU + .02, .22 * legU + .02}, blade, ang, .35);
+                if (legU > .55)
+                    box(foot, {.07, .07, .12 * legU}, cold, ang);
+            }
+        }
+
+        if (sealU > .05)
+        {
+            double sealR = (1.12 + .06 * sin(t * 1.9)) * (.72 + .28 * sealU);
+            for (int si = 0; si < 2; ++si)
+            {
+                bool intact = si < e.seals;
+                bool flicker = !intact && reelU > .05 && sin(t * 38.0 + si * 2.3) > .15;
+                if (!intact && !flicker)
+                    continue;
+                double tilt = (si == 0 ? .58 : -.58) + sway * .5;
+                double spin = t * (si == 0 ? .55 : -.65) + si * 1.2;
+                V uAxis = (f * cos(tilt) + Z * sin(tilt)).unit();
+                V vRaw = (side * cos(tilt * .6) - Z * sin(tilt * .6)).unit();
+                V vAxis = (vRaw - uAxis * vRaw.dot(uAxis)).unit();
+                Skin sealSkin = intact ? (exploitOn ? Arc : Ice) : Glass;
+                hoop(core, uAxis, vAxis, sealR, intact ? (exploitOn ? .042 : .026) : .018, sealSkin,
+                     intact ? 20 : 10, spin);
+                if (intact && exploitOn)
+                {
+                    for (int j = 0; j < 4; ++j)
+                    {
+                        double ja = spin + j * (tau / 4.0);
+                        box(core + (uAxis * cos(ja) + vAxis * sin(ja)) * sealR, {.09, .09, .09}, Arc, ja, tilt);
+                    }
+                }
+            }
+        }
+        return;
+    }
     if (k == "shell" || k == "core" || k == "parent")
     {
         auto core = k == "core" ? Jade : Crimson;
@@ -346,7 +643,7 @@ void Geometry::daemon(const Foe& e, const Session& s)
         sign(p - X * .52 + Z * 3.25, 0, "DENIED", .147, Gold);
         return;
     }
-    if (k == "node" || k == "hunter" || k == "black")
+    if (k == "node" || k == "hunter")
     {
         for (int i = 0; i < 10; i++)
         {
@@ -354,8 +651,8 @@ void Geometry::daemon(const Foe& e, const Session& s)
             V v = side * cos(b) + Z * sin(b);
             strut(p + v * r * .35, p + v * r * 1.45 - f * .56, .18, i % 2 ? hot : Chrome);
         }
-        box(p, {r, r, r}, k == "black" ? Night : Glass, a, .72, t);
-        strut(p + f * r * .7 - side * .5, p + f * r * .7 + side * .5, .047, k == "black" ? Crimson : Arc);
+        box(p, {r, r, r}, Glass, a, .72, t);
+        strut(p + f * r * .7 - side * .5, p + f * r * .7 + side * .5, .047, Arc);
         return;
     }
     const double tell = std::clamp(1 - e.attack / .56, 0., 1.);

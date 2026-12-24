@@ -1,5 +1,12 @@
 # Unreal port changelog
 
+## 0.2.0 · 2026-12-24
+
+- Black ICE now builds up over six seconds, darkens the district, and displays two breakable seals. Replenish individual ICEbreakers from pickups.
+- Audit Trail shows simulated process ancestry. In the arena, a severed link can cascade through the process tree. Campaign scripts keep control of required kills.
+- Added an animated clock to the cron floor, a tape archive to the oldest directory, and synchronized rain splashes, debris and weapon impacts. The comparison gallery now covers all seven districts.
+- Added automated encounter checks and a development-only Unreal smoke test. The Linux prototype still needs rendered playtesting.
+
 ## 0.1.0 · 2026-12-24
 
 Source milestone `milestone/sigkill-unreal-linux-prototype-2026-12-24`

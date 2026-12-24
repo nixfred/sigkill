@@ -167,10 +167,58 @@ void Session::enter()
         nextFork = clock;
     if (goal().kind == "hup" && goal().prop.empty())
         weapon = 12;
-    if (goal().id == "dark")
-        for (auto& e : enemies)
-            if (e.kind() == "black")
-                e.hp = 0;
+}
+
+// Use stable in-game PIDs. A process never changes parents as targets move.
+void Session::link(Foe& child)
+{
+    const auto& kind = child.kind();
+    if (kind == "black" || kind == "wall" || kind == "node" || kind == "hunter")
+        return;
+    auto nearest = [&](const Str& type)
+    {
+        double best = 1e6;
+        for (const auto& candidate : enemies)
+        {
+            if (candidate.serial == child.serial || candidate.hp <= 0 || candidate.fuse > 0 ||
+                candidate.kind() != type)
+                continue;
+            double d = (candidate.pos - child.pos).len();
+            if (d < best)
+            {
+                best = d;
+                child.parent = candidate.pid();
+            }
+        }
+    };
+    if (arena)
+    {
+        if (kind == "swarm")
+            nearest("swarm");
+        if (!child.parent && (kind == "zombie" || kind == "swarm"))
+            nearest("rogue");
+    }
+    else if (level == 1 && kind == "zombie")
+        nearest("parent");
+    else if (level == 2 && kind == "swarm")
+        nearest("core");
+    else if (level == 6 && kind != "shell")
+        nearest("shell");
+}
+
+void Session::sever(const Foe& parent)
+{
+    for (auto& child : enemies)
+    {
+        if (child.parent != parent.pid() || child.hp <= 0)
+            continue;
+        child.parent = 1;
+        if (audit)
+            addFx(parent.pos, child.pos, "sever", .42);
+        // Mission counts belong to their scripts. Only free arena lines can cascade.
+        if (audit && arena && child.wave->seal.empty() && (child.kind() == "zombie" || child.kind() == "swarm"))
+            child.fuse = .42;
+    }
 }
 
 void Session::spawn(const Wave& w, int n)
@@ -191,7 +239,18 @@ void Session::spawn(const Wave& w, int n)
     p.z = floor(p.x) + (w.kind == "shell" ? 6.5 : w.kind == "swarm" ? 2.2 : r + .3);
     Foe e{&w, p, ++serial, w.health, r};
     e.asleep = !w.wake.empty() && !events.count(w.wake);
+    if (w.kind == "black")
+    {
+        e.tell = 6;
+        e.rad = 1.25;
+        e.pos.z = floor(p.x) + 2.2;
+    }
+    link(e);
     enemies.push_back(e);
+    if (!arena && (w.kind == "parent" || w.kind == "shell"))
+        for (auto& child : enemies)
+            if (!child.parent)
+                link(child);
     addFx(p, p, "spawn", .45);
 }
 
@@ -199,6 +258,27 @@ void Session::waves()
 {
     if (arena)
     {
+        if (clock >= nextRound)
+        {
+            for (auto& e : enemies)
+                if (e.kind() == "black")
+                    e.hp = 0;
+            ++arenaRound;
+            // A stable seed gives each round one roll and at most one arrival.
+            unsigned roll = (unsigned(mission().city.seed) + unsigned(arenaRound) * 2654435761u);
+            roll ^= roll >> 16;
+            iceDue = roll % 100u < unsigned(std::min(40, 20 + (arenaRound - 2) * 10))
+                         ? nextRound + 20 + (roll / 100) % 21
+                         : 0;
+            nextRound += 90;
+        }
+        if (iceDue > 0 && clock >= iceDue)
+        {
+            for (const auto& wave : story()[5].waves)
+                if (wave.kind == "black")
+                    spawn(wave, 0);
+            iceDue = 0;
+        }
         if (clock >= nextJob && enemies.size() < 14)
         {
             static const int types[][2] = {{0, 0}, {1, 7}, {2, 0}, {3, 3}, {3, 1}};
@@ -378,6 +458,8 @@ void Session::tick(double dt, const Input& in)
     }
     if (in.stop && skills.count("sigstop") && (slow || energy >= .25))
         slow = !slow;
+    if (in.audit)
+        audit = !audit;
     energy = std::clamp(energy + dt * (slow ? -.15 : .055), 0., 1.);
     if (energy <= 0)
         slow = false;
@@ -390,9 +472,37 @@ void Session::tick(double dt, const Input& in)
         style = mission().style;
     waves();
     move(dt * (slow ? .9 : 1.), in);
+    for (auto& e : enemies)
+        if (e.fuse > 0 && (e.fuse -= dt) <= 0 && e.hp > 0)
+        {
+            e.hp = 0;
+            addFx(e.pos, e.pos, "derezz", .8);
+            sever(e);
+        }
+    if (skills.count("breakers"))
+    {
+        if (clock >= nextDrop && pickups.size() < 2)
+        {
+            V at = point(dropIndex % 2 ? "log_1" : "log_0");
+            if (!pickups.empty() && (pickups.front().pos - at).len() < 1)
+                at = point(dropIndex % 2 ? "log_0" : "log_1");
+            pickups.push_back({at, dropIndex++ % 4});
+            nextDrop = clock + 20;
+        }
+        std::erase_if(pickups,
+                      [&](const auto& item)
+                      {
+                          if ((player - item.pos).len() > 1.4 || programs[item.slot] >= 2)
+                              return false;
+                          ++programs[item.slot];
+                          addFx(item.pos, {1.4, 0, 0}, "pulse", .4);
+                          return true;
+                      });
+    }
     combat(dt, in);
     std::erase_if(enemies, [](auto& e) { return e.hp <= 0; });
     attack(world);
+    blackout = std::clamp(blackout + (dark ? world / 2 : -world / 1.5), 0., 1.);
     advance();
 }
 }

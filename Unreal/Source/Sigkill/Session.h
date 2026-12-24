@@ -30,7 +30,7 @@ struct Input
     double forward = 0, right = 0, dx = 0, dy = 0;
     int slot = -1;
     bool jump = false, slide = false, crouch = false, aim = false, fire = false, reload = false;
-    bool stop = false, root = false, vision = false, breaker = false, cycle = false;
+    bool stop = false, root = false, vision = false, breaker = false, cycle = false, audit = false;
 };
 struct Foe
 {
@@ -40,6 +40,10 @@ struct Foe
     double hp, rad, attack = 1, frozen = 0, confused = 0;
     bool asleep = false, marked = false;
     int adapted = -1;
+    int parent = 0, seals = 2;
+    double tell = 0, reel = 0, mend = 0, flash = 0, fuse = 0;
+    V push{};
+    int pid() const { return kind() == "shell" ? 6666 : kind() == "parent" ? 4087 : 10000 + serial; }
     const Str& kind() const { return wave->kind; }
 };
 struct Spawner
@@ -72,6 +76,11 @@ struct Crate
 {
     V pos, half;
 };
+struct Pickup
+{
+    V pos;
+    int slot;
+};
 struct Gun
 {
     int ammo = 0, extra = 0;
@@ -81,7 +90,14 @@ struct Gun
 struct Session
 {
     int level = 0, step = 0, kills = 0, charge = 0, rail = 0, weapon = 0, previous = 0, hits = 0;
-    int progress = 0, breaker = 0, budget = 3, serial = 0;
+    int progress = 0, breaker = 0, serial = 0;
+    std::array<int, 4> programs{1, 1, 1, 1};
+    List<Pickup> pickups;
+    bool audit = false;
+    double exploit = 0, nextUse = 0, nextDrop = 15, blackout = 0;
+    V ghostVelocity{};
+    int dropIndex = 0, arenaRound = 1;
+    double nextRound = 90, iceDue = 0;
     bool dead = false, won = false, arena = false, slow = false, scan = false, dark = false, jammed = false;
     double clock = 0, elapsed = 0, age = 0, health = 100, yaw = 0, pitch = 0, lift = 1.65, ads = 0, slide = 0;
     double root = 0, energy = 1, sight = 1, ping = 0, cool = 0, reload = 0, hurt = 0, kick = 0, confirm = 0;
@@ -113,6 +129,9 @@ struct Session
     void give(const Names& ids);
     void enter();
     void spawn(const Wave& w, int n);
+    void link(Foe& child);
+    void sever(const Foe& parent);
+    void runBreaker();
     void waves();
     void move(double dt, const Input& input);
     void combat(double dt, const Input& input);

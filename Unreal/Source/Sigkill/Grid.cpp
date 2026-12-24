@@ -1,5 +1,8 @@
 #include "Grid.h"
 #include "Camera/CameraComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/PlayerController.h"
@@ -51,6 +54,43 @@ void AGridRunner::BeginPlay()
                        ? LoadObject<USoundBase>(nullptr, *(Package + TEXT(".") + Name))
                        : nullptr);
     }
+    UE_LOG(LogTemp, Display, TEXT("SIGKILL runner initialized. %d light sources, %d mesh batches"), Lamps.Num(),
+           Meshes.Num());
+#if !UE_BUILD_SHIPPING
+    // This check uses the actual pawn, content loader and instance components.
+    // Run only by explicit opt-in on a headless development build. Never touch progress.
+    if (FParse::Param(FCommandLine::Get(), TEXT("SigkillSmoke")) &&
+        FParse::Param(FCommandLine::Get(), TEXT("nullrhi")))
+    {
+        for (const auto& Sound : Sounds)
+            if (!Sound)
+                UE_LOG(LogTemp, Fatal, TEXT("SIGKILL smoke failed to load a sound asset"));
+        for (int32 DistrictIndex = 0; DistrictIndex < 8; ++DistrictIndex)
+        {
+            StartRun(DistrictIndex == 7 ? 0 : DistrictIndex, DistrictIndex == 7);
+            sk::Input Input;
+            Input.forward = 1.;
+            Input.fire = true;
+            Input.audit = true;
+            for (int Frame = 0; Frame < 12; Frame++)
+            {
+                Run.tick(1. / 60., Input);
+                Input.audit = false;
+                DrawScene(false);
+            }
+            int32 Instances = 0;
+            for (auto& Mesh : Meshes)
+                Instances += Mesh->GetInstanceCount();
+            if (!Run.audit || Run.player.x <= -24. || Instances < 3000 || Run.dead)
+                UE_LOG(LogTemp, Fatal, TEXT("SIGKILL smoke failed in district %d"), DistrictIndex);
+            UE_LOG(LogTemp, Display, TEXT("SIGKILL smoke district %d loaded %d instances"), DistrictIndex,
+                   Instances);
+        }
+        UE_LOG(LogTemp, Display, TEXT("SIGKILL smoke passed all 7 missions and arena"));
+        FPlatformMisc::RequestExit(false);
+        return;
+    }
+#endif
     StartRun(Unlocked);
     if (HasSave)
         InMenu = true;
@@ -189,6 +229,7 @@ void AGridRunner::Tick(float DeltaSeconds)
     I.stop = Press(EKeys::F);
     I.root = Press(EKeys::Z);
     I.vision = Hold(EKeys::V);
+    I.audit = Press(EKeys::I);
     I.breaker = Press(EKeys::U);
     I.cycle = Press(EKeys::Y);
     const FKey Keys[] = {EKeys::One, EKeys::Two,   EKeys::Three, EKeys::Four, EKeys::Five,
@@ -225,7 +266,7 @@ void AGridRunner::Tick(float DeltaSeconds)
     for (int i = 0; i < Steps; i++)
     {
         Run.tick(Dt / Steps, I);
-        I.jump = I.slide = I.stop = I.root = I.breaker = I.cycle = false;
+        I.jump = I.slide = I.stop = I.root = I.breaker = I.cycle = I.audit = false;
     }
     if (Run.guns[Run.weapon].next > LastGuns[Run.weapon].next)
         PlayCue(Run.weapon == 2 ? GridAudio::Rail : Run.weapon >= 8 ? GridAudio::Pulse : GridAudio::Cannon);

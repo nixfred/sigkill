@@ -13,7 +13,37 @@ void Geometry::animate(const Session& s, double intro, bool shot)
     if (!intro)
     {
         for (auto& e : s.enemies)
+        {
             daemon(e, s);
+            if (!e.parent || e.fuse > 0 || (!s.audit && (s.arena || s.level != 1)))
+                continue;
+            V anchor = {0, 0, s.floor(0) + 11};
+            if (e.parent != 1)
+            {
+                auto it = std::find_if(s.enemies.begin(), s.enemies.end(),
+                                       [&](const Foe& candidate) { return candidate.pid() == e.parent; });
+                if (it == s.enemies.end())
+                    continue;
+                anchor = it->pos;
+            }
+            V delta = anchor - e.pos;
+            if (delta.len() < .1)
+                continue;
+            Skin thread = e.parent == 1 ? Gold : e.asleep ? Ice : Rose;
+            strut(e.pos, anchor, .018, thread);
+            box(e.pos + delta * fmod(t * .52 + e.serial * .27, 1.), {.085, .085, .085}, Ice, t);
+        }
+        for (auto& item : s.pickups)
+        {
+            V center = item.pos + up * (1.07 + .1 * sin(3 * t));
+            const Skin colors[] = {Gold, Rose, Ice, Mint};
+            hoop(item.pos + up * .035, forward, right, .51, .028, colors[item.slot], 6, t);
+            box(center, {.37, .37, .37}, Night, t, .73);
+            hoop(center, dir(t), up, .47, .047, colors[item.slot], 4, t);
+            for (int j = 0; j <= item.slot; j++)
+                box(center + up * .61 + right * ((j - item.slot * .5) * .115), {.046, .06, .175},
+                    colors[item.slot]);
+        }
         if (!s.arena)
         {
             for (auto& l : s.mission().logs)
@@ -31,6 +61,18 @@ void Geometry::animate(const Session& s, double intro, bool shot)
                 hoop(p + up * .042, forward, right, 1.16, .052, Mint, 6, t * .35);
                 hoop(p + up * (2.6 + .13 * sin(t * 4)), dir(t), up, .47, .045, Mint, 4);
             }
+            if (s.level == 4)
+            {
+                V hub{26.2, 0, 12};
+                for (double period : {60., 720.})
+                {
+                    const double a = tau * t / period;
+                    V hand = up * cos(a) + right * sin(a);
+                    strut(hub - hand * 1.85, hub + hand * (period == 60 ? 7 : 5), period == 60 ? .17 : .28,
+                          period == 60 ? Mint : Gold);
+                }
+                box(hub, {.63, 1.2, 1.2}, Chrome, 0, 0, t * tau / 60);
+            }
             if (s.level == 4 && s.root <= 0)
                 for (int i = -16; i <= 16; i++)
                     box({23., double(i), 2}, {.09, .04, 4}, Gold);
@@ -42,7 +84,9 @@ void Geometry::animate(const Session& s, double intro, bool shot)
         for (int i = 0; i < (code ? 275 : 1100); i++)
         {
             double x = fmod(i * 31.9973, 68.) - 34, y = fmod(i * 17.12, 38.) - 19;
-            double z = s.floor(x) + 21 - fmod(i * 12.334 + t * (code ? 3. + i % 3 : 17. + i % 5), 21.);
+            const double floorZ = s.floor(x), fallRate = code ? 3. + i % 3 : 17. + i % 5;
+            const double travel = fmod(i * 12.334 + t * fallRate, 21.);
+            const double z = floorZ + 21. - travel;
             if (code)
             {
                 if (std::abs(y) < 7 && std::abs(x) < 22)
@@ -63,7 +107,47 @@ void Geometry::animate(const Session& s, double intro, bool shot)
                 }
             }
             else
+            {
                 box({x, y, z}, {.006, .006, .22}, i % 9 ? Chrome : Ice, 0, .12);
+                const double dxEye = x - s.player.x, dyEye = y - s.player.y;
+                if (intro || dxEye * dxEye + dyEye * dyEye > 225. || std::abs(x) > 31.6 || std::abs(y) > 17.6)
+                    continue;
+                const double age = travel / fallRate;
+                const double life = .15;
+                if (age >= life)
+                    continue;
+
+                if (std::abs(s.floor(x - .4) - floorZ) > .001 || std::abs(s.floor(x + .4) - floorZ) > .001)
+                    continue;
+                const Skin accent = i % 23 == 0 ? Mint : i % 37 == 0 ? Rose : i % 5 == 0 ? Ice : Chrome;
+                if (age < .05)
+                {
+                    const double u = age / .05, cr = .018 + .065 * u, cz = .008 + .19 * u * (1. - u);
+                    for (int k = 0; k < 3; k++)
+                    {
+                        const double ang = i * 1.6180339 + k * (tau / 3.);
+                        box({x + cos(ang) * cr, y + sin(ang) * cr, floorZ + cz},
+                            {.007, .007, .024 * (1. - .5 * u)}, k ? Chrome : accent, ang, .55 - .9 * u);
+                    }
+                }
+                if (age >= .015)
+                {
+                    const double w = (age - .015) / (life - .015), rx = .035 + .29 * std::sqrt(w), ry = rx * .68;
+                    const double rot = fmod(i * 1.13, tau), cr0 = cos(rot), sr0 = sin(rot),
+                                 thick = .008 * (1. - .65 * w);
+                    for (int k = 0; k < 6; k++)
+                    {
+                        const double a0 = k * (tau / 6.), a1 = (k + 1) * (tau / 6.);
+                        const double x0 = rx * cos(a0), y0 = ry * sin(a0), x1 = rx * cos(a1), y1 = ry * sin(a1);
+                        const double mx = .5 * (x0 + x1), my = .5 * (y0 + y1), dx = x1 - x0, dy = y1 - y0;
+                        const Skin wskin = (accent == Mint || accent == Rose) ? accent
+                                           : (i + k) % 3                      ? Chrome
+                                                                              : Ice;
+                        box({x + cr0 * mx - sr0 * my, y + sr0 * mx + cr0 * my, floorZ + .003},
+                            {std::hypot(dx, dy) * .95, thick, .003}, wskin, rot + atan2(dy, dx));
+                    }
+                }
+            }
         }
     }
     for (auto& d : s.devices)
@@ -75,24 +159,187 @@ void Geometry::animate(const Session& s, double intro, bool shot)
         hoop(s.ghost + up, dir(t), up, .9, .07, Mint, 6, t);
     for (auto& fx : s.effects)
     {
-        double u = 1 - fx.left / fx.duration;
+        double dur = std::max(0.001, fx.duration), age = std::clamp(dur - fx.left, 0.0, dur);
+        double u = age / dur, fade = std::max(0.08, 1.0 - u);
+        double seed =
+            std::fmod(std::abs(fx.a.x * 13.7 + fx.a.y * 29.3 + fx.a.z * 7.1 + fx.b.x * 5.3 + dur * 19.1), tau);
+        auto cross = [](V m, V n) -> V
+        { return {m.y * n.z - m.z * n.y, m.z * n.x - m.x * n.z, m.x * n.y - m.y * n.x}; };
+        auto debris = [&](V p0, V v0, double tm, double drag, double r, double rest) -> V
+        {
+            V p = p0 + v0.flat() * ((1.0 - std::exp(-drag * tm)) / drag);
+            double fl = s.floor(p.x) + r, h0 = std::max(0.0, p0.z - fl);
+            double th = (v0.z + std::sqrt(std::max(0.0, v0.z * v0.z + 19.6 * h0))) / 9.8, dt1 = tm - th,
+                   vr = std::abs(v0.z - 9.8 * th) * rest;
+            p.z = tm <= th ? std::max(fl, fl + h0 + v0.z * tm - 4.9 * tm * tm)
+                           : fl + std::max(0.0, vr * dt1 - 4.9 * dt1 * dt1);
+            return p;
+        };
         if (fx.type == "derezz")
         {
-            for (int j = 0; j < 84; j++)
+            box(fx.a, V{1, 1, 1} * std::max(0.03, 0.52 * fade * fade), u < 0.3 ? Ice : Gold, seed + u * 6.0,
+                u * 5.0);
+            hoop(fx.a, forward, right, 0.25 + u * 2.4, std::max(0.015, 0.075 * fade), u < 0.45 ? Mint : Crimson,
+                 20, seed + u * 3.0);
+            for (int j = 0; j < 52; j++)
             {
-                V v = dir(j * 2.4, asin((j + .5) / 42 - 1));
-                double d = (1 - u) * (.04 + .025 * (j % 5));
-                V p = fx.a + v * (.35 + u * (1 + j % 4)) - up * (2 * u * u);
-                box(p, {d, d, d}, j % 3 ? Crimson : Mint, j + u * 8, u * 11);
+                double ang = seed + j * 2.399963,
+                       elev = std::asin(std::clamp((j + 0.5) / 26.0 - 1.0, -0.98, 0.98));
+                V d0 = dir(ang, elev), vel = d0 * (2.6 + (j % 5) * 1.1) + up * (1.8 + (j % 3) * 0.7);
+                double sz = std::max(0.018, (0.045 + 0.024 * (j % 4)) * fade);
+                box(debris(fx.a + d0 * 0.22, vel, age, 1.8 + 0.25 * (j % 4), sz * 0.5, 0.36),
+                    {sz * 1.4, sz * 0.55, sz},
+                    j % 4 == 0 ? Chrome : (j % 4 == 1 ? Obsidian : (j % 3 ? Crimson : Mint)), ang + age * 7.5,
+                    age * 9.0 + j, j * 0.7);
+            }
+            for (int j = 0; j < 24; j++)
+            {
+                double ang = seed + 0.5 + j * 2.399963, elev = 0.15 + 0.7 * ((j % 6) / 5.0),
+                       sz = std::max(0.012, 0.035 * fade);
+                box(debris(fx.a, dir(ang, elev) * (5.2 + (j % 4) * 1.4) + up * 2.2, age, 1.4, sz, 0.52),
+                    {sz * 3.2, sz * 0.55, sz * 0.55}, j % 3 ? Gold : Rose, ang, elev - age * 1.5);
             }
         }
         else if (fx.type == "spawn" || fx.type == "pulse" || fx.type == "sink")
         {
-            double r = fx.type == "spawn" ? 1 - u : fx.b.x * (fx.type == "sink" ? 1 - u : u);
-            hoop(fx.a, forward, right, r, .055, fx.type == "sink" ? Rose : Mint, 40);
+            double rad = std::max(0.25, fx.type == "spawn" ? 1.35 : (fx.b.x > 0.05 ? fx.b.x : 1.8));
+            if (fx.type == "spawn")
+            {
+                hoop(fx.a, forward, right, std::max(0.08, rad * fade), std::max(0.016, 0.06 * fade), Mint, 18,
+                     seed + age * 4.0);
+                hoop(fx.a + up * (u * 2.0), forward, right, std::max(0.08, rad * (0.75 - 0.5 * u)),
+                     std::max(0.014, 0.045 * fade), Ice, 16, -seed - age * 5.0);
+                for (int j = 0; j < 12; j++)
+                {
+                    double ang = seed + j * (tau / 12.0) + u * 2.6;
+                    box(fx.a + dir(ang) * (rad * (1.0 - 0.7 * u)) + up * (0.15 + u * 2.1 + 0.12 * (j % 3)),
+                        {0.04, 0.04, std::max(0.08, 0.32 * fade)}, j % 3 == 0 ? Chrome : (j % 2 ? Mint : Jade),
+                        ang);
+                }
+            }
+            else if (fx.type == "pulse")
+            {
+                double rw = std::max(0.1, rad * u);
+                hoop(fx.a, forward, right, rw, std::max(0.018, 0.085 * fade), Mint, 20, seed + u * 3.0);
+                hoop(fx.a + up * (0.15 * u), dir(seed + u), up, std::max(0.08, rw * 0.78),
+                     std::max(0.014, 0.045 * fade), Arc, 14, -u * 5.0);
+                for (int j = 0; j < 16; j++)
+                {
+                    double ang = seed + j * (tau / 16.0) + u * 1.4;
+                    box(fx.a + dir(ang) * (rw * (0.88 + 0.14 * (j % 2))) +
+                            up * (0.08 + 0.25 * std::sin(ang * 2.0) * fade),
+                        {std::max(0.06, 0.36 * fade), 0.035, 0.025}, j % 3 == 0 ? Ice : (j % 2 ? Mint : Jade),
+                        ang + tau * 0.25);
+                }
+                for (int j = 0; j < 8; j++)
+                    box(debris(fx.a + dir(seed + j * (tau / 8.0)) * 0.25,
+                               dir(seed + j * (tau / 8.0), 0.35) * (rad * 1.8) + up * 1.4, age, 2.0, 0.02, 0.45),
+                        {0.06, 0.024, 0.024}, j % 2 ? Gold : Chrome, seed + j, age * 8.0);
+            }
+            else
+            {
+                hoop(fx.a, forward, right, std::max(0.08, rad * fade), std::max(0.018, 0.08 * fade), Rose, 18,
+                     -seed - u * 6.0);
+                hoop(fx.a, forward, right, std::max(0.1, rad * (0.2 + 0.9 * u)), std::max(0.015, 0.06 * fade),
+                     Crimson, 16, seed + u * 4.0);
+                for (int j = 0; j < 20; j++)
+                {
+                    double ang = seed + j * 2.399963, elev = 0.12 + 0.85 * ((j % 5) / 4.0),
+                           sz = std::max(0.018, (0.05 + 0.02 * (j % 3)) * fade);
+                    box(debris(fx.a + dir(ang) * 0.2, dir(ang, elev) * (3.2 + (j % 4) * 1.2) + up * 2.0, age, 1.9,
+                               sz * 0.5, 0.4),
+                        {sz * 1.7, sz * 0.65, sz},
+                        j % 4 == 0 ? Chrome : (j % 4 == 1 ? Obsidian : (j % 2 ? Rose : Gold)), ang + age * 8.0,
+                        age * 10.0);
+                }
+            }
         }
-        else
-            strut(fx.a, fx.b, (fx.type == "rail" ? .15 : .035) * (1 - u), fx.type == "incoming" ? Crimson : Arc);
+        else if (V delta = fx.b - fx.a; delta.len() > 1e-4)
+        {
+            double dist = delta.len();
+            V fwd = delta * (1.0 / dist), side = cross(fwd, std::abs(fwd.z) < 0.92 ? up : forward).unit(),
+              ortho = cross(side, fwd).unit();
+            double yaw = std::atan2(fwd.y, fwd.x), pit = std::atan2(fwd.z, fwd.flat().len());
+            if (fx.type == "sever")
+            {
+                double burn = std::clamp(age / 0.42, 0.0, 1.0);
+                V tip = fx.a + delta * burn;
+                if (burn > 0.01)
+                    strut(fx.a, tip, std::max(0.012, 0.042 * (1.0 - 0.35 * burn)), Gold);
+                if (burn < 0.98)
+                    strut(tip, fx.b, 0.011, Obsidian);
+                box(tip, V{1, 1, 1} * std::max(0.035, 0.11 * (1.0 - 0.3 * burn)), Ice, age * 18.0, age * 13.0,
+                    seed);
+                for (int j = 0; j < 5; j++)
+                {
+                    double k = burn * ((j + 0.5) / 5.0), w = std::max(0.016, 0.048 * (0.4 + 0.15 * j) * fade),
+                           ang = seed + j * 2.1 + age * 14.0;
+                    box(fx.a + delta * k + (side * std::cos(ang) + ortho * std::sin(ang)) * 0.025, {w * 1.6, w, w},
+                        j == 4 ? Ice : Gold, ang, age * 10.0);
+                }
+                for (int j = 0; j < 6; j++)
+                {
+                    double ang = seed + j * (tau / 6.0) + age * 9.0, sa = std::fmod(age + j * 0.05, 0.18);
+                    box(debris(tip,
+                               (side * std::cos(ang) + ortho * std::sin(ang)) * (1.8 + 0.5 * (j % 3)) - fwd * 1.4 +
+                                   up * 1.6,
+                               sa, 2.2, 0.012, 0.45),
+                        {0.06, 0.016, 0.016}, j % 2 ? Gold : Rose, ang, -sa * 4.0);
+                }
+            }
+            else if (fx.type == "rail")
+            {
+                strut(fx.a, fx.b, std::max(0.016, 0.11 * fade), Ice);
+                hoop(fx.a + fwd * std::min(dist * 0.85, 0.45 + u * 3.2), side, ortho, 0.16 + 0.34 * u,
+                     std::max(0.014, 0.045 * fade), Arc, 8, seed + age * 12.0);
+                for (int j = 0; j < 8; j++)
+                {
+                    double k = (j + 0.5) / 8.0, ang = seed + k * tau * 2.5 + age * 16.0;
+                    box(fx.a + delta * k + (side * std::cos(ang) + ortho * std::sin(ang)) * (0.09 + 0.16 * u),
+                        {std::max(0.08, dist * 0.11 * fade), 0.028, 0.022}, j % 2 ? Arc : Mint, yaw, pit, ang);
+                }
+                for (int j = 0; j < 4; j++)
+                    box(debris(fx.b,
+                               (side * std::cos(seed + j * (tau * 0.25)) +
+                                ortho * std::sin(seed + j * (tau * 0.25))) *
+                                       3.4 -
+                                   fwd * 2.6 + up * 1.8,
+                               age, 2.0, 0.018, 0.48),
+                        {0.12 * fade + 0.02, 0.02, 0.02}, j % 2 ? Gold : Ice, seed + j, -age * 3.0);
+            }
+            else
+            {
+                bool inc = fx.type == "incoming", sg = fx.type == "shotgun";
+                double head = std::min(1.0, u * 1.45 + 0.18), tail = std::max(0.0, head - 0.34);
+                strut(fx.a, fx.b, std::max(0.007, (inc ? 0.022 : 0.018) * fade), inc ? Rose : (sg ? Gold : Arc));
+                if (head - tail > 0.01)
+                    strut(fx.a + delta * tail, fx.a + delta * head, std::max(0.014, (inc ? 0.062 : 0.052) * fade),
+                          inc ? Crimson : (sg ? Gold : Mint));
+                for (int j = 0, nRib = sg ? 6 : 4; j < nRib; j++)
+                {
+                    double ang = seed + j * (tau / nRib) + age * 10.0,
+                           k = std::clamp(head - (sg ? 0.06 * (j % 3) : 0.09 * (j + 1)), 0.02, 0.98);
+                    box(fx.a + delta * k +
+                            (side * std::cos(ang) + ortho * std::sin(ang)) *
+                                (sg ? 0.04 + 0.28 * head : 0.045 + 0.06 * u),
+                        {std::max(0.05, (sg ? 0.34 : 0.22) * fade), 0.022, 0.02},
+                        inc ? (j % 2 ? Crimson : Rose) : (sg ? (j % 2 ? Gold : Mint) : (j % 2 ? Mint : Ice)), yaw,
+                        pit, ang);
+                }
+                for (int j = 0, nImp = sg ? 10 : 8; j < nImp; j++)
+                {
+                    bool metal = j % 3 == 0;
+                    double ang = seed + j * 2.399963, sz = std::max(0.012, (metal ? 0.036 : 0.024) * fade);
+                    V vel = (side * std::cos(ang) + ortho * std::sin(ang)) * (2.2 + (j % 4) * 0.9) -
+                            fwd * (1.8 + (j % 3) * 0.9) + up * (1.3 + (j % 3) * 0.5);
+                    box(debris(fx.b, vel, age, metal ? 2.4 : 1.7, sz * 0.5, metal ? 0.34 : 0.52),
+                        {metal ? sz * 1.4 : sz * 2.8, sz * 0.6, sz * 0.6},
+                        metal ? (j % 2 ? Chrome : Obsidian)
+                              : (inc ? (j % 2 ? Crimson : Gold) : (j % 2 ? Gold : Mint)),
+                        ang + age * 9.0, age * 11.0);
+                }
+            }
+        }
     }
     // First person receiver. A common chassis carries different barrels, contacts and charge indicators.
     if ((intro > 0 && intro < 95) || shot || s.dead)

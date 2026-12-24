@@ -74,7 +74,7 @@ void AGridRunner::SetupScene()
 
 void AGridRunner::RefreshLights()
 {
-    const float Scale = Run.dark ? .055f : 1.f;
+    const float Scale = 1.f - .9f * float(Run.blackout);
     const int Id = Run.style == "matrix"      ? sk::Jade
                    : Run.style == "cyberpunk" ? sk::Rose
                    : Run.level == 6           ? sk::Crimson

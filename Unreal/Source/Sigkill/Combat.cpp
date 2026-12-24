@@ -86,8 +86,23 @@ void Session::move(double dt, const Input& in)
 }
 void Session::damage(Foe& e, double amount, int source)
 {
-    if (e.hp <= 0 || e.kind() == "black" || e.asleep || (!e.wave->seal.empty() && !events.count(e.wave->seal)))
+    if (e.hp <= 0 || e.asleep || (!e.wave->seal.empty() && !events.count(e.wave->seal)))
         return;
+    if (e.kind() == "black")
+    {
+        e.flash = .3;
+        if (source != -2 || exploit <= 0 || e.tell > 0 || e.reel > 0)
+            return;
+        if (--e.seals)
+        {
+            e.mend = 12;
+            e.reel = 1.2;
+            e.push = (e.pos - player).flat().unit() * 2.5;
+            addFx(e.pos, {1.65, 0, 0}, "pulse", .5);
+            return;
+        }
+        amount = e.hp;
+    }
     if (goal().kind == "hup" && relevant(e) && !e.marked)
         return;
     if (e.kind() == "shell")
@@ -112,11 +127,14 @@ void Session::damage(Foe& e, double amount, int source)
         amount += 40;
         e.frozen = 0;
     }
+    if (exploit > 0 && source >= 0 && (e.kind() == "wall" || e.kind() == "node" || e.kind() == "hunter"))
+        amount *= 2.5;
     e.hp -= std::min(amount * (root > 0 ? 1.5 : 1), e.wave->cap);
     confirm = .21;
     if (e.hp > 0)
         return;
     addFx(e.pos, e.pos, "derezz", .85);
+    sever(e);
     reaped[e.wave->id]++;
     if (relevant(e) && goal().kind == "kill")
         progress++;
@@ -130,11 +148,69 @@ void Session::damage(Foe& e, double amount, int source)
                 other.hp = 0;
 }
 
+void Session::runBreaker()
+{
+    if (!programs[breaker] || age < nextUse || !skills.count("breakers"))
+        return;
+    if (breaker == 0)
+    {
+        Foe* nearest = nullptr;
+        double range = 4.5;
+        for (auto& e : enemies)
+        {
+            auto& kind = e.kind();
+            if (e.hp <= 0 || e.asleep || e.reel > 0 || e.tell > 0)
+                continue;
+            if (kind != "wall" && kind != "node" && kind != "hunter" && kind != "black")
+                continue;
+            V offset = e.pos - eye();
+            if (kind == "wall")
+                offset = {offset.x, 0, 0};
+            if (offset.len() > range || offset.unit().dot(dir(yaw, pitch)) < cos(tau / 9))
+                continue;
+            if (trace(eye(), offset.unit(), offset.len()) < offset.len())
+                continue;
+            range = offset.len();
+            nearest = &e;
+        }
+        if (!nearest)
+            return;
+        double strength = 120 * (range <= 2.25 ? 1 : 1 - (range - 2.25) / 4.5);
+        damage(*nearest, strength * (nearest->kind() == "wall" ? 5 : 1), -2);
+        addFx(eye(), nearest->pos, "shot", .19);
+    }
+    else if (breaker == 1)
+        exploit = 6;
+    else if (breaker == 2)
+        cloak = 5;
+    else
+    {
+        ghost = eye();
+        ghostVelocity = dir(yaw) * 9 + V{0, 0, 3};
+        decoy = 7;
+    }
+    --programs[breaker];
+    nextUse = age + .35;
+}
+
 void Session::combat(double dt, const Input& in)
 {
     root -= dt;
     cloak -= dt;
     decoy -= dt;
+    exploit -= dt;
+    if (decoy > 0)
+    {
+        ghost = ghost + ghostVelocity * dt;
+        ghostVelocity.z -= 16 * dt;
+        ghost.x = std::clamp(ghost.x, -30., 30.);
+        ghost.y = std::clamp(ghost.y, -16., 16.);
+        if (ghost.z <= floor(ghost.x))
+        {
+            ghost.z = floor(ghost.x);
+            ghostVelocity = {};
+        }
+    }
     ping -= dt;
     hurt -= dt;
     confirm -= dt;
@@ -146,29 +222,8 @@ void Session::combat(double dt, const Input& in)
     }
     if (in.cycle)
         breaker = (breaker + 1) % 4;
-    if (in.breaker && budget && skills.count("breakers"))
-    {
-        if (breaker == 2)
-        {
-            cloak = 8;
-            budget--;
-        }
-        else if (breaker == 3)
-        {
-            ghost = player;
-            decoy = 8;
-            budget--;
-        }
-        else
-            for (auto& e : enemies)
-                if ((e.kind() == "wall" || e.kind() == "node" || e.kind() == "hunter") &&
-                    (e.pos - eye()).len() < (breaker ? 15 : 6))
-                {
-                    damage(e, breaker ? 400 : 1000, -2);
-                    budget--;
-                    break;
-                }
-    }
+    if (in.breaker)
+        runBreaker();
     if (in.slot >= 0 && in.slot < 13 && guns[in.slot].owned && weapon != in.slot)
     {
         previous = weapon;
@@ -202,7 +257,7 @@ void Session::combat(double dt, const Input& in)
             for (auto& e : enemies)
             {
                 if (e.asleep || e.kind() == "wall" || e.kind() == "shell" || e.kind() == "core" ||
-                    e.kind() == "parent")
+                    e.kind() == "parent" || e.kind() == "black")
                     continue;
                 V pull = (d.pos - e.pos).flat();
                 if (pull.len() < 9)
@@ -224,6 +279,8 @@ void Session::combat(double dt, const Input& in)
             {
                 if (d.slot == 12)
                 {
+                    if (e.kind() == "black")
+                        continue;
                     if (!e.marked && relevant(e) && goal().kind == "hup")
                     {
                         progress++;
@@ -262,6 +319,7 @@ void Session::combat(double dt, const Input& in)
         return;
     V aim = dir(yaw, pitch), p = eye();
     gun.next = age + spec.interval * (jammed ? 2 : 1);
+    cloak = 0;
     if (gun.ammo > 0 && root <= 0)
         --gun.ammo;
     if (weapon == 2)
@@ -355,7 +413,7 @@ void Session::combat(double dt, const Input& in)
                 continue;
             }
             damage(*target, spec.damage, weapon);
-            if (weapon == 10)
+            if (weapon == 10 && target->kind() != "black" && target->kind() != "wall")
             {
                 std::set<int> visited{target->serial};
                 for (int hop = 0; hop < 5; hop++)
@@ -363,7 +421,9 @@ void Session::combat(double dt, const Input& in)
                     Foe* next = nullptr;
                     double best = 9;
                     for (auto& e : enemies)
-                        if (!visited.count(e.serial) && e.hp > 0 && (end - e.pos).len() < best)
+                        if (!visited.count(e.serial) && e.hp > 0 && !e.asleep && e.kind() != "black" &&
+                            e.kind() != "wall" && (end - e.pos).len() < best &&
+                            trace(end, (e.pos - end).unit(), best) >= (end - e.pos).len())
                         {
                             next = &e;
                             best = (end - e.pos).len();
@@ -390,12 +450,38 @@ void Session::attack(double dt)
         if (e.asleep || k == "wall" || k == "core" || k == "parent" || k == "shell")
             continue;
         if (k == "black")
+        {
             dark = true;
+            e.flash = std::max(0., e.flash - dt);
+            if (e.tell > 0)
+            {
+                e.tell = std::max(0., e.tell - dt);
+                continue;
+            }
+            if (e.mend > 0 && (e.mend -= dt) <= 0)
+                e.seals = 2;
+            if (e.reel > 0)
+            {
+                e.pos = e.pos + e.push * std::min(e.reel, dt);
+                e.pos.x = std::clamp(e.pos.x, -30., 30.);
+                e.pos.y = std::clamp(e.pos.y, -16., 16.);
+                e.pos.z = floor(e.pos.x) + 2.2;
+                e.reel -= dt;
+                continue;
+            }
+            if ((e.pos - player).flat().len() <= 1.65)
+            {
+                health = 0;
+                hurt = .5;
+                break;
+            }
+        }
         e.frozen -= dt;
         e.confused -= dt;
-        if (e.frozen > 0 || cloak > 0)
+        if ((e.frozen > 0 && k != "black") || cloak > 0)
             continue;
-        V dest = decoy > 0 ? ghost : player;
+        const bool lured = decoy > 0 && (e.pos - ghost).len() <= 26;
+        V dest = lured ? ghost : player;
         if (e.confused > 0)
             dest = e.pos + dir(clock * 2 + e.serial) * 8;
         V delta = (dest - e.pos).flat();
@@ -406,7 +492,11 @@ void Session::attack(double dt)
                 jammed = true;
             continue;
         }
-        double speed = k == "black" ? 3.3 : k == "zombie" ? 1.7 : k == "swarm" ? 5 : k == "hunter" ? 4 : 3;
+        double speed = k == "black"    ? (e.frozen > 0 ? 1.2 : 4.)
+                       : k == "zombie" ? 1.7
+                       : k == "swarm"  ? 5
+                       : k == "hunter" ? 4
+                                       : 3;
         bool ranged = k == "hunter" || k == "swarm";
         if (distance > (ranged ? 6 : 1.15))
         {
@@ -428,8 +518,12 @@ void Session::attack(double dt)
                 }
             }
             e.pos = e.pos + steer.unit() * (speed * dt);
-            e.pos.z = floor(e.pos.x) + (k == "swarm" ? 2.05 + .4 * sin(clock * 3 + e.serial) : e.rad + .3);
+            e.pos.z = floor(e.pos.x) + (k == "black"   ? 2.2
+                                        : k == "swarm" ? 2.05 + .4 * sin(clock * 3 + e.serial)
+                                                       : e.rad + .3);
         }
+        if (k == "black")
+            continue;
         e.attack -= dt;
         if (distance < (ranged ? 12 : 1.7) && e.attack <= 0 && e.confused <= 0)
         {
@@ -438,9 +532,9 @@ void Session::attack(double dt)
                 continue;
             e.attack = 1.65;
             addFx(e.pos, dest + V{0, 0, 1.2}, "incoming", .23);
-            if (decoy <= 0 && hurt <= 0)
+            if (!lured && hurt <= 0)
             {
-                health -= k == "black" ? 100 : k == "hunter" ? 13 : 8;
+                health -= k == "hunter" ? 13 : 8;
                 hurt = .5;
             }
         }
