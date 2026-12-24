@@ -79,7 +79,26 @@ game="$PWD/Unreal/Saved/Archive/Linux/Sigkill.sh"
 "$game" -SigkillGallery -nullrhi -nosound -unattended -stdout
 ```
 
-The gallery rehearsal logs 14 capture points over 154 frames without writing images. For interactive play on a suitable Vulkan desktop, launch `"$game" -vulkan -sm6 -windowed -ResX=1280 -ResY=720`. A tiling compositor can change the window size. For staged screenshots instead, add `-SigkillGallery -nosound` in Development. It waits for visible mesh instances, captures pairs with and without the HUD, and requests exit after the last scene or 20 seconds of game time measured by the platform clock.
+The gallery rehearsal logs 14 capture points over 154 frames without writing images. For staged screenshots, add `-SigkillGallery -nosound` in Development on a Vulkan desktop. It waits for visible mesh instances, captures pairs with and without the HUD, and requests exit after the last scene or 20 seconds of game time measured by the platform clock.
+
+### Keep one Linux launch command across builds
+
+Each archive has its own executable and saved settings. An old terminal command can reopen a build that still loads Cinematic and crashes at startup. After the checks pass, point this stable link at the tested launcher. For a versioned archive, set `game` above to its actual launcher before testing. Repeat when promoting a new build.
+
+```bash
+play="$HOME/.local/share/sigkill-linux/Sigkill.sh"
+if test -x "$game" && { test -L "$play" || ! test -e "$play"; }; then
+  mkdir -p "$(dirname "$play")"
+  ln -sfnT "$(realpath -e "$game")" "$play"
+fi
+test "$play" -ef "$game" && readlink -e "$play"
+```
+
+Use the stable link for normal play. Check the resolved archive above if the version in the Esc menu is unexpected. A tiling compositor can change the window size.
+
+```bash
+"$HOME/.local/share/sigkill-linux/Sigkill.sh" -vulkan -windowed -ResX=1280 -ResY=720
+```
 
 ### Graphics diagnostics
 
