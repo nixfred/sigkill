@@ -1,0 +1,249 @@
+#include "Grid.h"
+#include "Camera/CameraComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/GameUserSettings.h"
+#include "InputCoreTypes.h"
+#include "Kismet/KismetSystemLibrary.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
+#include "Misc/PackageName.h"
+#include "Misc/ConfigCacheIni.h"
+
+AGridMode::AGridMode()
+{
+    DefaultPawnClass = AGridRunner::StaticClass();
+    HUDClass = AGridHUD::StaticClass();
+}
+AActor* AGridMode::ChoosePlayerStart_Implementation(AController*)
+{
+    return this;
+}
+
+AGridRunner::AGridRunner()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Origin"));
+    Eye = CreateDefaultSubobject<UCameraComponent>(TEXT("Optics"));
+    Eye->SetupAttachment(RootComponent);
+    Mist = CreateDefaultSubobject<UExponentialHeightFogComponent>(TEXT("Humidity"));
+    Mist->SetupAttachment(RootComponent);
+    AutoPossessPlayer = EAutoReceiveInput::Disabled;
+    SpawnCollisionHandlingMethod = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+}
+void AGridRunner::BeginPlay()
+{
+    Super::BeginPlay();
+    SetActorTransform(FTransform::Identity);
+    if (auto* PC = Cast<APlayerController>(GetController()))
+    {
+        PC->SetInputMode(FInputModeGameOnly());
+        PC->bShowMouseCursor = false;
+    }
+    HasSave = GConfig->GetInt(TEXT("Sigkill"), TEXT("Unlocked"), Unlocked, GGameUserSettingsIni);
+    Unlocked = FMath::Clamp(Unlocked, 0, 6);
+    SetupScene();
+    for (auto* Name : GridAudio::Names)
+    {
+        const FString Package = FString(TEXT("/Game/Generated/")) + Name;
+        Sounds.Add(FPackageName::DoesPackageExist(Package)
+                       ? LoadObject<USoundBase>(nullptr, *(Package + TEXT(".") + Name))
+                       : nullptr);
+    }
+    StartRun(Unlocked);
+    if (HasSave)
+        InMenu = true;
+    else
+        Intro = .01f;
+}
+
+void AGridRunner::PlayCue(GridAudio::Cue Cue)
+{
+    if (Sounds[Cue])
+        UGameplayStatics::PlaySound2D(this, Sounds[Cue], .43f);
+}
+
+void AGridRunner::StartRun(int32 Index, bool Arena)
+{
+    InMenu = false;
+    Selected = Index;
+    Roll = -1;
+    Intro = 0;
+    HasShot = false;
+    Skip = 0;
+    Run.begin(Index, Arena);
+    DrawScene(true);
+}
+void AGridRunner::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    auto* PC = Cast<APlayerController>(GetController());
+    if (!PC)
+        return;
+    const float Dt = FMath::Min(DeltaSeconds, .1f);
+    auto Press = [&](FKey K) { return PC->WasInputKeyJustPressed(K); };
+    auto Hold = [&](FKey K) { return PC->IsInputKeyDown(K); };
+    const bool Accept = Press(EKeys::Enter) || Press(EKeys::Gamepad_FaceButton_Bottom);
+    const bool Fire = Hold(EKeys::LeftMouseButton) || Hold(EKeys::Gamepad_RightTrigger);
+    if (Press(EKeys::Escape) || Press(EKeys::Gamepad_Special_Right))
+    {
+        InMenu = !InMenu;
+        Selected = Run.level;
+    }
+    if (InMenu)
+    {
+        if (auto* Settings = UGameUserSettings::GetGameUserSettings())
+        {
+            const int Change = int(Press(EKeys::Right)) - int(Press(EKeys::Left));
+            if (Change)
+            {
+                int Quality = Settings->GetOverallScalabilityLevel();
+                Settings->SetOverallScalabilityLevel(Quality < 0 ? 2 : FMath::Clamp(Quality + Change, 0, 4));
+                Settings->ApplyNonResolutionSettings();
+                Settings->SaveSettings();
+            }
+        }
+        if (Press(EKeys::Up) || Press(EKeys::Gamepad_DPad_Up))
+            Selected = (Selected + 7) % 8;
+        if (Press(EKeys::Down) || Press(EKeys::Gamepad_DPad_Down))
+            Selected = (Selected + 1) % 8;
+        if (Accept && (Selected <= Unlocked || Selected == 7))
+            StartRun(Selected == 7 ? 0 : Selected, Selected == 7);
+        if (Press(EKeys::O))
+        {
+            StartRun(0);
+            Intro = .01f;
+        }
+        if (Press(EKeys::Q))
+            UKismetSystemLibrary::QuitGame(this, PC, EQuitPreference::Quit, false);
+        return;
+    }
+    if (Roll >= 0)
+    {
+        Roll += Dt;
+        if (Roll >= 8 && (Accept || Fire))
+        {
+            StartRun(0);
+            InMenu = true;
+        }
+        return;
+    }
+    if (Intro > 0)
+    {
+        Skip = Hold(EKeys::SpaceBar) ? Skip + Dt : 0;
+        Intro += Dt;
+        if (Intro >= 108 && !HasShot)
+        {
+            Intro = 108;
+            if (Fire)
+            {
+                HasShot = true;
+                PlayCue(GridAudio::Rail);
+                Run.addFx({-17, 0, 1.5}, {-17, 0, 1.5}, "derezz", 1);
+            }
+        }
+        if (Skip >= 1 || Intro >= 120)
+        {
+            StartRun(0);
+            return;
+        }
+        Run.age = Intro;
+        for (auto& Fx : Run.effects)
+            Fx.left -= Dt;
+        std::erase_if(Run.effects, [](auto& Fx) { return Fx.left <= 0; });
+        const double Fall = FMath::Clamp((70. - Intro) / 20., 0., 1.);
+        Eye->SetWorldLocationAndRotation(FVector(-2400, 0, 165 + Fall * Fall * 8000),
+                                         FRotator(-60 * FMath::Sin(Fall * PI), 0, 0));
+        DrawScene(false);
+        return;
+    }
+    if (Press(EKeys::R) || (Run.dead && Accept))
+    {
+        StartRun(Run.level, Run.arena);
+        return;
+    }
+    if (Run.canExit() && Accept)
+    {
+        if (Run.level == 6)
+            Roll = 0;
+        else
+            StartRun(Run.level + 1);
+        return;
+    }
+    sk::Input I;
+    I.forward = double(Hold(EKeys::W) || Hold(EKeys::Up)) - double(Hold(EKeys::S) || Hold(EKeys::Down)) +
+                PC->GetInputAnalogKeyState(EKeys::Gamepad_LeftY);
+    I.right = double(Hold(EKeys::D) || Hold(EKeys::Right)) - double(Hold(EKeys::A) || Hold(EKeys::Left)) +
+              PC->GetInputAnalogKeyState(EKeys::Gamepad_LeftX);
+    double DX, DY;
+    PC->GetInputMouseDelta(DX, DY);
+    I.dx = DX * .0022 + PC->GetInputAnalogKeyState(EKeys::Gamepad_RightX) * Dt * 2.62;
+    I.dy = -DY * .0022 + PC->GetInputAnalogKeyState(EKeys::Gamepad_RightY) * Dt * 2.62;
+    I.jump = Press(EKeys::SpaceBar) || Press(EKeys::Gamepad_FaceButton_Bottom);
+    I.crouch = Hold(EKeys::X);
+    I.slide = Press(EKeys::C) || Press(EKeys::Gamepad_FaceButton_Right);
+    I.aim = Hold(EKeys::RightMouseButton) || Hold(EKeys::Gamepad_LeftTrigger);
+    I.fire = Fire;
+    I.reload = Press(EKeys::E) || Press(EKeys::Gamepad_FaceButton_Left);
+    I.stop = Press(EKeys::F);
+    I.root = Press(EKeys::Z);
+    I.vision = Hold(EKeys::V);
+    I.breaker = Press(EKeys::U);
+    I.cycle = Press(EKeys::Y);
+    const FKey Keys[] = {EKeys::One, EKeys::Two,   EKeys::Three, EKeys::Four, EKeys::Five,
+                         EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine};
+    for (int i = 0; i < 9; i++)
+        if (Press(Keys[i]))
+            I.slot = i + (Hold(EKeys::LeftShift) || Hold(EKeys::RightShift) ? 9 : 0);
+    int Scroll = int(Press(EKeys::MouseScrollUp) || Press(EKeys::Gamepad_RightShoulder)) -
+                 int(Press(EKeys::MouseScrollDown) || Press(EKeys::Gamepad_LeftShoulder));
+    if (Scroll)
+    {
+        int W = Run.weapon;
+        do
+        {
+            W = (W + 13 + Scroll) % 13;
+        } while (!Run.guns[W].owned);
+        I.slot = W;
+    }
+    if (Press(EKeys::Q))
+        I.slot = Run.previous;
+    if (Press(EKeys::G) && Run.guns[3].owned)
+    {
+        I.slot = 3;
+        I.fire = true;
+    }
+    const bool WasWon = Run.won;
+    const int LastKills = Run.kills;
+    const double LastHurt = Run.hurt;
+    const auto LastGuns = Run.guns;
+    const auto OldStyle = Run.style;
+    int Steps = FMath::Max(1, FMath::CeilToInt(Dt * 90));
+    I.dx /= Steps;
+    I.dy /= Steps;
+    for (int i = 0; i < Steps; i++)
+    {
+        Run.tick(Dt / Steps, I);
+        I.jump = I.slide = I.stop = I.root = I.breaker = I.cycle = false;
+    }
+    if (Run.guns[Run.weapon].next > LastGuns[Run.weapon].next)
+        PlayCue(Run.weapon == 2 ? GridAudio::Rail : Run.weapon >= 8 ? GridAudio::Pulse : GridAudio::Cannon);
+    if (Run.kills > LastKills)
+        PlayCue(GridAudio::Derezz);
+    if (Run.hurt > LastHurt)
+        PlayCue(GridAudio::Impact);
+    if (Run.won && !WasWon)
+    {
+        Unlocked = FMath::Max(Unlocked, FMath::Min(6, Run.level + 1));
+        GConfig->SetInt(TEXT("Sigkill"), TEXT("Unlocked"), Unlocked, GGameUserSettingsIni);
+        GConfig->Flush(false, GGameUserSettingsIni);
+    }
+    const auto P = Run.eye();
+    const double Speed = Run.velocity.flat().len();
+    Eye->SetWorldLocationAndRotation(FVector(P.x, P.y, P.z + .003 * Speed * sin(Run.age * 11)) * 100.,
+                                     FRotator(Run.pitch * 360 / sk::tau, Run.yaw * 360 / sk::tau, 0));
+    Eye->SetFieldOfView(
+        float((94 + FMath::Min(9., Speed * .55 + (Run.slide > 0 ? 4. : 0.))) * (1 - .3 * Run.ads)));
+    DrawScene(OldStyle != Run.style);
+}

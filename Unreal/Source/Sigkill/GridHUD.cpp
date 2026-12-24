@@ -1,0 +1,280 @@
+#include "Grid.h"
+#include "Camera/CameraComponent.h"
+#include "Engine/Canvas.h"
+#include "Engine/Engine.h"
+#include "Engine/Font.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/GameUserSettings.h"
+
+namespace
+{
+FString Txt(const sk::Str& S)
+{
+    return FString(UTF8_TO_TCHAR(S.c_str()));
+}
+const FLinearColor White(.86f, .96f, 1), Teal(.16f, 1, .78f), Amber(1, .55f, .12f), Red(1, .08f, .04f),
+    Ink(.002f, .008f, .015f, .91f);
+}
+void AGridHUD::DrawHUD()
+{
+    Super::DrawHUD();
+    if (!Canvas || !PlayerOwner)
+        return;
+    auto* Pawn = Cast<AGridRunner>(PlayerOwner->GetPawn());
+    if (!Pawn)
+        return;
+    const auto& S = Pawn->Run;
+    const auto& M = S.mission();
+    const float W = Canvas->SizeX, H = Canvas->SizeY;
+    const float U = FMath::Min(W / 1600, H / 900);
+    auto Rect = [&](float X, float Y, float Width, float Height, FLinearColor C = Ink)
+    { DrawRect(C, X * U, Y * U, Width * U, Height * U); };
+    auto Label =
+        [&](const FString& Text, float X, float Y, FLinearColor Color = White, float Size = 1, bool Center = false)
+    {
+        UFont* Font = GEngine->GetMediumFont();
+        float TW, TH;
+        GetTextSize(TEXT("Mg"), TW, TH, Font, 1);
+        float Scale = U * Size * 21 / FMath::Max(TH, 1.f);
+        GetTextSize(Text, TW, TH, Font, Scale);
+        float Left = Center ? X * U - TW * .5f : X * U;
+        DrawText(Text, FLinearColor::Black, Left + U, (Y + 1) * U, Font, Scale);
+        DrawText(Text, Color, Left, Y * U, Font, Scale);
+    };
+    auto TextBlock = [&](const FString& Value, float X, float Y, int Wrap, FLinearColor C)
+    {
+        TArray<FString> Rows;
+        Value.ParseIntoArrayLines(Rows, false);
+        for (FString Row : Rows)
+        {
+            while (Row.Len() > Wrap)
+            {
+                int32 Cut = Row.Left(Wrap).Find(TEXT(" "), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+                if (Cut <= 0)
+                    Cut = Wrap;
+                Label(Row.Left(Cut), X, Y, C);
+                Y += 24;
+                Row = Row.Mid(Cut).TrimStart();
+            }
+            Label(Row, X, Y, C);
+            Y += 24;
+        }
+    };
+    auto Blank = [&]() { DrawRect(FLinearColor::Black, 0, 0, W, H); };
+    const float CX = W / (2 * U), CY = H / (2 * U);
+    if (Pawn->InMenu)
+    {
+        DrawRect(Ink, 0, 0, W, H);
+        Label(TEXT("SIGKILL"), 90, 60, Teal, 3.4f);
+        Label(TEXT("user@workstation   /   select session"), 96, 155);
+        for (int j = 0; j < 8; j++)
+        {
+            const bool Chosen = j == Pawn->Selected;
+            bool Locked = j != 7 && j > Pawn->Unlocked;
+            if (Chosen)
+                Rect(90, 225 + j * 58, 625, 51, FLinearColor(.01f, .16f, .15f));
+            Label((Chosen ? FString(TEXT(">  ")) : FString(TEXT("    "))) +
+                      (j == 7 ? FString(TEXT("free arena"))
+                              : FString::Printf(TEXT("0%d    %s"), j + 1, *Txt(sk::story()[j].title))),
+                  110, 235 + j * 58,
+                  Locked   ? FLinearColor::Gray
+                  : Chosen ? Teal
+                           : White,
+                  1.25f);
+            if (Locked)
+                Label(TEXT("locked"), 600, 241 + j * 58, Amber, .8f);
+        }
+        Label(TEXT("INPUT   /   LOCAL"), 825, 232, Teal, 1.3f);
+        TextBlock(TEXT("WASD   move       Mouse   look\nLMB   fire       RMB   aim       E   reload\n1 to 9   "
+                       "arsenal       Shift + 1 to 4   bank 2\nWheel   cycle       Q   last weapon\nSpace   jump  "
+                       "     C   slide       X   crouch\nV   scan       F   SIGSTOP       Z   sudo\nY   select "
+                       "breaker       U   activate\nR   restart       Tab   processes"),
+                  825, 300, 60, White);
+        if (auto* Settings = UGameUserSettings::GetGameUserSettings())
+        {
+            const TCHAR* Presets[] = {TEXT("Custom"), TEXT("Low"),  TEXT("Medium"),
+                                      TEXT("High"),   TEXT("Epic"), TEXT("Cinematic")};
+            int Index = FMath::Clamp(Settings->GetOverallScalabilityLevel() + 1, 0, 5);
+            Label(TEXT("GRAPHICS   /   LEFT + RIGHT"), 825, 565, Teal);
+            Label(FString::Printf(TEXT("<   %s   >"), Presets[Index]), 825, 608, White, 1.4f);
+        }
+        Label(TEXT("Up / Down    select        Enter    launch        Esc    resume        O    opener        Q   "
+                   " quit"),
+              95, 795, Teal);
+        Label(TEXT("0.1.0   /   LINUX"), 1300, 795, White, .85f);
+        return;
+    }
+    if (Pawn->Roll >= 0)
+    {
+        Blank();
+        Label(TEXT("top    /    exit 0"), 120, 52, Teal, 2);
+        Label(TEXT("PID       USER                 CPU        COMMAND"), 120, 131, Amber);
+        for (int j = 0; j < int(sk::credits().size()) && j < Pawn->Roll * 2.6f; j++)
+            Label(Txt(sk::credits()[j]), 120, 172 + j * 29, j == 19 ? Red : White);
+        if (Pawn->Roll >= 8)
+            Label(TEXT(">_    kill -9 top       [Enter]"), 120, 803, Teal, 1.35f);
+        return;
+    }
+    if (Pawn->Intro > 0)
+    {
+        float T = Pawn->Intro;
+        if (T < 50)
+        {
+            if (T < 35)
+                Blank();
+            float Shrink = FMath::Clamp((T - 35) / 15, 0.f, 1.f);
+            Rect(120 + 420 * Shrink, 120 + 180 * Shrink, 1360 - 840 * Shrink, 660 - 360 * Shrink);
+            const TCHAR* Line = T < 3    ? TEXT("kernel panic   /   session lost")
+                                : T < 15 ? TEXT("user@workstation:~$  _")
+                                : T < 19 ? TEXT("thanks for running me.")
+                                : T < 25 ? TEXT("you never read the install script, did you?")
+                                : T < 31 ? TEXT("I've been in here since you booted.")
+                                : T < 38 ? TEXT("03:12     still awake?")
+                                         : TEXT("you're in now.");
+            Label(Line, 800, 430, Teal, 1.8f, true);
+            if (T > 15 && T < 35)
+                Label(
+                    TEXT("Documents/   Downloads/   code/   dotfiles/   old-laptop-backup/       up 3 days, 7:42"),
+                    800, 570, White, 1, true);
+        }
+        else if (T < 70)
+        {
+            Label(TEXT("~ / code / website-redesign / node_modules"), CX, CY + 160, Teal, 1.4f, true);
+            Label(TEXT("node    99.9%"), CX, CY + 204, Red, 1, true);
+        }
+        else if (T < 112)
+        {
+            Label(T < 77          ? TEXT("Linking your agent...")
+                  : T < 88        ? TEXT("I've been stuck in here with them. They look like you.")
+                  : T < 95        ? TEXT("user@workstation")
+                  : T < 102       ? TEXT(">_   kill -9")
+                  : T < 108       ? TEXT("you won't.")
+                  : Pawn->HasShot ? TEXT("SIGKILL sent by user to user")
+                                  : TEXT("you won't.      [fire]"),
+                  CX, CY + 190, Teal, 1.4f, true);
+        }
+        else
+        {
+            Blank();
+            Label(T < 116 ? TEXT("one of 6666") : TEXT("SIGKILL"), CX, CY - 50, Teal, T < 116 ? 1.3f : 4.f, true);
+        }
+        Label(TEXT("Hold Space to skip    /    Esc menu"), 50, 835, White, .8f);
+        return;
+    }
+    if (S.hurt > 0)
+        DrawRect(FLinearColor(1, 0, 0, float(S.hurt) * .38f), 0, 0, W, H);
+    if (S.scan || S.slow)
+        DrawRect(FLinearColor(.01f, .12f, .06f, .34f), 0, 0, W, H);
+    auto Mark = [&](sk::V Pos, const FString& Name, FLinearColor Tint, bool Guide)
+    {
+        FVector D = FVector(Pos.x, Pos.y, Pos.z) * 100 - Pawn->Eye->GetComponentLocation();
+        bool Behind = FVector::DotProduct(D, Pawn->Eye->GetForwardVector()) <= 0;
+        if (Behind && !Guide)
+            return;
+        FVector Q = Project(D + Pawn->Eye->GetComponentLocation());
+        float X = Behind ? (FVector::DotProduct(D, Pawn->Eye->GetRightVector()) > 0 ? 2 * CX - 100 : 100)
+                         : float(Q.X) / U;
+        float Y = Behind ? CY : float(Q.Y) / U;
+        if (Guide)
+        {
+            X = FMath::Clamp(X, 100.f, 2 * CX - 100);
+            Y = FMath::Clamp(Y, 175.f, 2 * CY - 190);
+        }
+        Label(Name, X, Y, Tint, .9f, true);
+    };
+    for (auto& E : S.enemies)
+    {
+        const bool See = S.scan || S.ping > 0 || S.relevant(E);
+        if (See)
+            Mark(E.pos + sk::V{0, 0, E.rad + .3}, Txt(E.wave->tag.empty() ? E.kind() : E.wave->tag),
+                 S.scan ? Teal : Amber, S.relevant(E));
+    }
+    if (!S.arena)
+    {
+        auto& G = S.goal();
+        if (G.kind == "log" || G.kind == "reach" || !G.prop.empty())
+        {
+            auto Target = S.destination();
+            Mark(Target + sk::V{0, 0, 2.9}, FString::Printf(TEXT(">_   %.0f m"), (Target - S.player).len()), Teal,
+                 true);
+        }
+        Rect(35, 29, 790, 110);
+        Rect(35, 29, 4, 110, Teal);
+        FString Progress = G.seconds > 0
+                               ? FString::Printf(TEXT("    %.0fs"), FMath::Max(0., G.seconds - S.elapsed))
+                           : G.count > 1 ? FString::Printf(TEXT("    %d / %d"), S.progress, G.count)
+                                         : FString();
+        Label(Txt(M.title) + TEXT("   /   ") + Txt(M.city.name), 55, 40, Teal, .88f);
+        Label(Txt(G.text) + Progress, 55, 68, White, 1.22f);
+        Label(Txt(G.hint).Replace(TEXT("{reload}"), TEXT("E")).Replace(TEXT("{code_rain_vision}"), TEXT("V")), 55,
+              104, Amber, .88f);
+    }
+    if (S.reading > 0)
+    {
+        Rect(825, 170, 720, 275);
+        TextBlock(Txt(S.terminal), 850, 190, 59, Teal);
+    }
+    if (S.cool > 0)
+    {
+        Rect(42, 655, 1000, 98);
+        Label(Txt(S.who == "tilde" ? "~" : S.who), 60, 663, Amber, .9f);
+        TextBlock(Txt(S.caption), 60, 689, 82, White);
+    }
+    const auto& Gun = S.guns[S.weapon];
+    Rect(35, 780, 1530, 95);
+    Label(FString::Printf(TEXT("%s    %03d    /    %d reaped"), S.root > 0 ? TEXT("root#") : TEXT("user$"),
+                          int(S.health), S.kills),
+          55, 792, Teal, 1.18f);
+    Label(Txt(sk::arsenal()[S.weapon].name) + (S.reload > 0 ? FString(TEXT("    RELOAD"))
+                                               : Gun.ammo < 0
+                                                   ? FString()
+                                                   : FString::Printf(TEXT("    %d / %d"), Gun.ammo, Gun.extra)),
+          550, 792, White, 1.18f);
+    Label(FString::Printf(TEXT("RAIL  %d/3     sudo  %d     F  %.0f%%     V  %.0f%%"), S.rail, S.charge / 3,
+                          S.energy * 100, S.sight * 100),
+          1040, 795, Teal);
+    for (int j = 0; j < 13; j++)
+    {
+        Label(j < 9 ? FString::FromInt(j + 1) : FString(TEXT("Shift+")) + FString::FromInt(j - 8), 58 + j * 81,
+              837,
+              j == S.weapon     ? Teal
+              : S.guns[j].owned ? White
+                                : FLinearColor::Gray,
+              .82f);
+        if (j == S.weapon)
+            Rect(57 + j * 81, 863, 51, 3, Teal);
+    }
+    const TCHAR* Types[] = {TEXT("brute"), TEXT("exploit"), TEXT("cloak"), TEXT("decoy")};
+    if (S.skills.count("breakers"))
+        Label(FString::Printf(TEXT("Y / U    %s    x%d"), Types[S.breaker], S.budget), 1240, 837, Amber, .9f);
+    if (S.jammed)
+        Label(TEXT("ICE   /   jammed"), CX, CY + 63, Amber, 1, true);
+    for (int Side : {-1, 1})
+    {
+        Rect(CX + (Side < 0 ? -14 : 6), CY - 1, 8, 2, S.confirm > 0 ? Red : White);
+        Rect(CX - 1, CY + (Side < 0 ? -14 : 6), 2, 8, S.confirm > 0 ? Red : White);
+    }
+    if (PlayerOwner->IsInputKeyDown(EKeys::Tab))
+    {
+        Rect(480, 135, 640, 600);
+        Label(TEXT("top   /   PID       COMMAND       HP"), 512, 160, Teal);
+        int j = 0;
+        for (auto& E : S.enemies)
+        {
+            if (j == 17)
+                break;
+            Label(FString::Printf(TEXT("%05d      %s       %.0f"), E.serial, *Txt(E.kind()), E.hp), 520,
+                  205 + 29 * j++, White);
+        }
+    }
+    if (S.dead || S.won)
+    {
+        Rect(CX - 350, CY - 105, 700, 210);
+        Label(S.dead ? TEXT("session terminated") : TEXT("exit 0"), CX, CY - 70, S.dead ? Red : Teal, 2, true);
+        if (S.dead || S.canExit())
+            Label(S.dead         ? TEXT("Enter   /   retry")
+                  : S.level == 6 ? TEXT("Enter   /   credits")
+                                 : TEXT("Enter   /   next mission"),
+                  CX, CY + 27, White, 1, true);
+    }
+}

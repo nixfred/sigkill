@@ -1,0 +1,45 @@
+#pragma once
+#include "Session.h"
+namespace sk
+{
+enum Skin
+{
+    Obsidian,
+    Chrome,
+    Glass,
+    Tile,
+    Mint,
+    Jade,
+    Rose,
+    Crimson,
+    Gold,
+    Ice,
+    Arc,
+    Night,
+    Count
+};
+struct Piece
+{
+    V p, size;
+    Skin skin;
+    double yaw = 0, pitch = 0, roll = 0;
+};
+struct Geometry
+{
+    List<Piece> parts;
+    void box(V p, V size, Skin skin, double yaw = 0, double pitch = 0, double roll = 0)
+    {
+        parts.push_back({p, size, skin, yaw, pitch, roll});
+    }
+    void strut(V a, V b, double d, Skin skin)
+    {
+        V v = b - a;
+        box((a + b) * .5, {v.len(), d, d}, skin, atan2(v.y, v.x), atan2(v.z, v.flat().len()));
+    }
+    void hoop(V p, V a, V b, double r, double width, Skin skin, int n = 32, double spin = 0);
+    void district(const Session& s);
+    void sign(V p, double yaw, const Str& text, double pixel, Skin color);
+    void animate(const Session& s, double intro, bool shot);
+    void daemon(const Foe& e, const Session& s);
+};
+}

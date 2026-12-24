@@ -1,0 +1,91 @@
+# SIGKILL for Unreal Engine 5.9
+
+An experimental native Linux port of the single-player game. This directory is a separate C++ project. The Godot original stays at the repository root. The Linux game has no shell integration. The commands in terminal logs are story text.
+
+## See the direction
+
+Open [the gallery](../docs/unreal.html) from a local checkout in Brave. Use the arrow keys to move between scenes, **G** to switch between the concept and the geometry, **F** for fullscreen, and click the image to hide the interface.
+
+The five concept images are AI-generated targets. The comparison images show the C++ scene geometry posed using an offline CPU renderer with test lighting. Neither set is a capture of the Unreal runtime. The [prompts](../docs/media/unreal/prompts.txt) document the intended look.
+
+## Scope
+
+- The first pass covers the opener, seven missions from `login` through `kill -9`, the scripted guide and auditor, the final credit sequence, and a free arena.
+- [Story.cpp](Source/Sigkill/Story.cpp) holds a snapshot of the original authored mission, weapon, district and credit data from `b7d4e2e`. Changes to Godot resources require a corresponding update here.
+- The simulation uses metres and radians. [Renderer.cpp](Source/Sigkill/Renderer.cpp) converts to Unreal coordinates, batches moving and static pieces separately, and manages the lights and fog. The project targets Vulkan SM6, Lumen with software tracing, virtual shadow maps and TSR. Software tracing still requires a graphics device for normal play.
+- The editor generates the circuit material and imports the local combat effects into `Content/Generated`. The geometry, animation, mix, encounter tuning and level layouts are early approximations. The visual target still requires detailed art, lighting work and in-engine performance testing.
+- Multiplayer, online services, live AI, machine data, optional world modes, skin and mod progression, the full settings suite and music remain outside this build. Use the Godot version for the full feature set.
+
+## Build locally on Omarchy Linux
+
+Start with a prepared Linux source checkout of [Unreal Engine](https://www.unrealengine.com/ue-on-github) at `5.9.0-release`. Follow Epic's license and source setup instructions. Allow space for source, dependencies, intermediate files and shader data. Use an engine tree and local build directories on the machine where you will run the game.
+
+Run these commands from the repository root, with `UE` set to the absolute path of that checkout. First compile the editor target and its shader worker. The first compile can take hours.
+
+```bash
+project="$PWD/Unreal/Sigkill.uproject"
+build="$UE/Engine/Build/BatchFiles/Linux/Build.sh"
+nice -n 10 "$UE/Engine/Binaries/ThirdParty/DotNet/10.0/linux-x64/dotnet" build \
+  "$UE/Engine/Source/Programs/UnrealBuildTool/UnrealBuildTool.csproj" \
+  -c Development -o "$UE/Engine/Binaries/DotNET/UnrealBuildTool" --no-self-contained
+nice -n 10 "$build" ShaderCompileWorker Linux Development -NoUBA -MaxParallelActions=4
+nice -n 10 "$build" SigkillEditor Linux Development -Project="$project" -NoUBA -MaxParallelActions=4 -NoHotReloadFromIDE
+```
+
+Initialize the generated assets once with the editor before cooking. Use an unattended editor commandlet to run the module's startup code without a display. Inspect the log for errors and verify the generated files before launching.
+
+```bash
+editor="$UE/Engine/Binaries/Linux/UnrealEditor"
+"$editor" "$project" -run=DerivedDataCache -nullrhi -nosound -unattended -nop4 -nosplash -stdout
+ls -lh Unreal/Content/Generated/
+```
+
+A rendered interactive session needs a Vulkan SM6 capable system. Start it from a terminal on that system once the editor and assets are ready.
+
+```bash
+"$editor" "$project" -game -vulkan -windowed -ResX=1600 -ResY=900 -nosplash
+```
+
+For a standalone development build, run the following after asset generation. It writes the Linux build under the project's ignored Saved directory.
+
+```bash
+"$UE/Engine/Build/BatchFiles/RunUAT.sh" BuildCookRun -project="$project" -noP4 -platform=Linux \
+  -clientconfig=Development -build -cook -stage -pak -archive -unattended \
+  -archivedirectory="$PWD/Unreal/Saved/Archive"
+```
+
+## Controls
+
+| Keys | Action |
+| --- | --- |
+| Hold Space during the opener | Skip the intro |
+| WASD, mouse | Move and look |
+| Space, C, X | Jump, slide, crouch |
+| Left and right mouse | Fire and aim |
+| E, G | Reload and select or throw the fork bomb |
+| 1 to 9, Shift + 1 to 4 | Select an unlocked weapon |
+| Mouse wheel, Q | Cycle and swap back |
+| F, Z, V | SIGSTOP, sudo and code-rain vision |
+| Y, U | Choose and run an ICEbreaker |
+| Tab, R | Inspect processes and restart the mission |
+| Esc | Open or leave the session menu |
+| Menu Up or Down, Enter | Select and launch a mission or the free arena |
+| Menu Left or Right | Change engine quality from Low through Cinematic |
+| Menu O, Q | Replay the opener or quit |
+| Enter after a mission | Advance after the closing dialogue or retry after death |
+
+## CPU regression tests
+
+These tests require a C++20 compiler. They run without Unreal Engine or a GPU. The campaign harness exercises scripted events, including some forced state changes, and validates the scene geometry. The second harness drives each mission exclusively through the simulation input structure. It reads enemy and objective positions directly and does not exercise the Unreal camera, input adapter, renderer or packaging.
+
+```bash
+cd Unreal
+out=$(mktemp -d)
+core=(Source/Sigkill/{Story,Session,Combat}.cpp)
+nice -n 10 clang++ -std=c++20 -ISource/Sigkill -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+  Tests/Campaign.cpp "${core[@]}" Source/Sigkill/{District,Motion,Signs}.cpp -o "$out/campaign"
+"$out/campaign"
+nice -n 10 clang++ -std=c++20 -ISource/Sigkill -Wall -Wextra -Werror -O1 \
+  Tests/Playthrough.cpp "${core[@]}" -o "$out/playthrough"
+"$out/playthrough"
+```

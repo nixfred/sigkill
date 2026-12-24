@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SIGKILL // Unreal 5.9 visual targets</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#06090b;color:#f3f9f9;--ac:#69ffe2;font:14px system-ui,sans-serif;overflow:hidden}main{height:100dvh;display:grid;grid-template-rows:clamp(56px,7vh,88px) minmax(0,1fr) clamp(88px,13.5vh,180px);max-width:2400px;margin:auto}
+header,nav,.buttons,button,aside,header div{display:flex;align-items:center}header,aside{justify-content:space-between}header,nav{padding:0 3.25vw}header div{gap:1.3vw}header b{font:italic 1000 clamp(20px,2.1vw,46px) Arial,sans-serif;letter-spacing:-.065em}svg{width:1.6em;stroke:currentColor;fill:none;stroke-width:1.6}header svg{color:var(--ac);width:32px}small,button,label{font:600 clamp(10px,.78vw,17px) ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase}header small{color:#abbbc2}label{color:var(--ac)}button{border:0;background:none;font-family:inherit;color:inherit;cursor:pointer;padding:0;gap:10px}button:hover,button:focus-visible{color:var(--ac);outline:1px solid var(--ac);outline-offset:3px}
+figure{position:relative;isolation:isolate;margin:0;overflow:hidden;background:#030709;display:grid;place-items:center}figure img{height:100%;width:100%;object-fit:cover;position:absolute;inset:0;z-index:-2}figure:after{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(0deg,#03070aef 0%,#03070a88 17%,transparent 42%)}aside{position:absolute;bottom:4%;left:3.25vw;right:3.25vw;align-items:end}h1{font:900 clamp(38px,5.7vw,132px)/1 Arial,sans-serif;letter-spacing:-.065em;margin:10px 0}p{margin:0;color:#e0e7eb;font-size:clamp(14px,1.05vw,25px);text-shadow:0 1px 4px black;max-width:62vw}aside label{background:#04090bd9;display:inline-block;padding:7px 10px;border-left:2px solid var(--ac)}.buttons{gap:10px}.buttons button{border:1px solid #ffffff60;border-radius:50%;justify-content:center;background:#06090bbb;width:clamp(42px,3.5vw,80px);aspect-ratio:1}
+nav{gap:1vw;background:#080e11}nav button{isolation:isolate;position:relative;height:74%;flex:1;border:1px solid #34454a;overflow:hidden;border-radius:4px;align-items:end;padding:.5vw;font-size:clamp(11px,.9vw,18px);letter-spacing:.04em;text-shadow:0 1px 4px black}nav img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2;opacity:.6}nav button:after{content:'';background:linear-gradient(0deg,#000e,transparent 85%);position:absolute;inset:0;z-index:-1}nav button[aria-current=true]{border:2px solid var(--ac);color:var(--ac)}nav button:is(:hover,[aria-current=true]) img{opacity:1}
+body.clean main{grid-template-rows:0 100dvh 0}body.clean :is(aside,header,nav,figure:after){visibility:hidden}body.clean figure img{object-fit:contain}figure{cursor:zoom-in}body.clean figure{cursor:zoom-out}
+@media(max-width:750px){header small,.hide{display:none}nav button{font-size:10px;letter-spacing:0;padding:4px}p{max-width:67vw}h1{font-size:8vw}aside{align-items:start;flex-direction:column;gap:15px}figure img{object-fit:contain}figure:after{background:none}main{grid-template-rows:56px 1fr 70px}aside{bottom:2%}figure:not(body.clean figure) img{height:58%}aside p{max-width:93vw}.buttons{position:absolute;right:0;bottom:0;transform:translateY(120%)}aside{padding-bottom:55px}.buttons{bottom:60px}}
+@media(max-height:570px){aside p{display:none}h1{font-size:36px}main{grid-template-rows:44px 1fr 60px}}
+#compare{border:1px solid var(--ac);border-radius:3px;padding:7px 11px;color:var(--ac)}
+@media(max-width:560px){header svg:first-child:not(button svg){display:none}#compare{font-size:10px;padding:7px;letter-spacing:0}header label{letter-spacing:0}}
+</style>
+<main>
+<header><div><svg viewBox="0 0 32 32"><path d="M16 2 29 9v14l-13 7L3 23V9Z M9 12l5 4-5 4m7 0h7"/></svg><b>SIGKILL</b><small>Unreal Engine 5.9 &nbsp; / &nbsp; Visual targets</small></div>
+<div><label id="view">AI concept art</label><button id="compare" title="Toggle concept art and CPU geometry preview (G)">See geometry</button><button id="expand" aria-label="Toggle fullscreen" title="Toggle fullscreen (F)"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button></div></header>
+<figure title="Click for the full image. Click again to return."><img id="still" alt="">
+<aside><div aria-live="polite"><label id="tag"></label><h1></h1><p></p></div>
+<div class="buttons"><small class="hide" id="count"></small><button id="prev" aria-label="Previous concept"><svg viewBox="0 0 24 24"><path d="M21 12H3m8 8-8-8 8-8"/></svg></button><button id="next" aria-label="Next concept"><svg viewBox="0 0 24 24"><path d="M3 12h18M13 4l8 8-8 8"/></svg></button></div></aside></figure>
+<nav aria-label="Game scenes"></nav>
+</main>
+<script>
+const scenes=[
+['login','01','login','Scheduler floor','The vents leak green where they climb out. Hold the floor for one timeslice.','#6dffe0'],
+['defunct','02','defunct','TTY Row','The shop closed six years ago. The lights are on a timer. The queue is still here.','#ff82cf'],
+['cache','03','while true','Cache lines','The loop is filling memory. Find its cores before the machine runs out of room.','#94ff88'],
+['ice','04','permission denied','Records vault','The machine sees its own admin as an intruder. White ICE makes the policy solid.','#8bdcff'],
+['core','07','kill -9','Core lattice','All three worlds overlap here. The shell has been waiting for you.','#ff976b']
+]
+const $=s=>document.querySelector(s),src=s=>'media/unreal/'+s[0]+'.png'
+let current=0,geometry=location.hash==='#geometry'
+function show(i){
+ current=(i+scenes.length)%scenes.length
+ const s=scenes[current]
+ $('#still').src=geometry?src(s).replace('.png','-geometry.png'):src(s)
+ $('#still').alt=s[3]+(geometry?' CPU geometry preview':' concept art')
+ $('#view').textContent=geometry?'CPU preview':'AI concept art'
+ $('#compare').textContent=geometry?'See concept':'See geometry'
+ $('#count').textContent='0'+(current+1)+'  /  05'
+ $('#tag').textContent='Mission '+s[1]+'   /   '+s[2]
+ $('h1').textContent=s[3];$('p').textContent=geometry?'Early game geometry rendered on the CPU with test lighting. Unreal materials and post effects are still in development.':s[4]
+ document.body.style.setProperty('--ac',s[5])
+ document.querySelectorAll('nav button').forEach((b,j)=>b.setAttribute('aria-current',String(j===current)))
+}
+scenes.forEach((s,i)=>{
+ const b=document.createElement('button'),im=new Image()
+ im.alt='';im.src=src(s);b.append(im,s[2]);b.onclick=()=>show(i);$('nav').append(b)
+})
+const clean=()=>document.body.classList.toggle('clean')
+const compare=()=>{geometry=!geometry;show(current)}
+$('#compare').onclick=compare
+const full=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()
+$('#expand').onclick=full;$('#prev').onclick=()=>show(current-1);$('#next').onclick=()=>show(current+1)
+$('figure').onclick=e=>{if(!e.target.closest('button'))clean()}
+onkeydown=e=>{
+ if(e.key==='ArrowRight')show(current+1)
+ if(e.key==='ArrowLeft')show(current-1)
+ if(e.key==='Escape')document.body.classList.remove('clean')
+ if(e.key==='f')full()
+ if(e.key==='g')compare()
+ if(e.key==='h')clean()
+ if(/^[1-5]$/.test(e.key))show(+e.key-1)
+}
+show(0)
+</script>
+</html>

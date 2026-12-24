@@ -1,0 +1,72 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "GameFramework/GameModeBase.h"
+#include "GameFramework/HUD.h"
+#include "GameFramework/Pawn.h"
+#include "Session.h"
+#include "Grid.generated.h"
+
+class UInstancedStaticMeshComponent;
+class UPointLightComponent;
+class UExponentialHeightFogComponent;
+class UCameraComponent;
+class USoundBase;
+
+namespace GridAudio
+{
+inline constexpr const TCHAR* Names[] = {TEXT("cannon"), TEXT("rail"), TEXT("derezz"), TEXT("impact"),
+                                         TEXT("pulse")};
+enum Cue
+{
+    Cannon,
+    Rail,
+    Derezz,
+    Impact,
+    Pulse
+};
+}
+
+UCLASS()
+class AGridMode : public AGameModeBase
+{
+    GENERATED_BODY()
+  public:
+    AGridMode();
+    virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
+};
+
+UCLASS()
+class AGridRunner : public APawn
+{
+    GENERATED_BODY()
+  public:
+    AGridRunner();
+    virtual void BeginPlay() override;
+    virtual void Tick(float DeltaSeconds) override;
+    sk::Session Run;
+    float Intro = 0, Skip = 0, Roll = -1;
+    int32 Selected = 0, Unlocked = 0;
+    bool InMenu = false, HasShot = false, HasSave = false;
+    UPROPERTY() TObjectPtr<UCameraComponent> Eye;
+    UPROPERTY() TObjectPtr<UStaticMesh> Unit;
+    UPROPERTY() TObjectPtr<UMaterialInterface> Surface;
+    UPROPERTY() TObjectPtr<UExponentialHeightFogComponent> Mist;
+    UPROPERTY() TArray<TObjectPtr<USoundBase>> Sounds;
+    void PlayCue(GridAudio::Cue Cue);
+    UPROPERTY() TArray<TObjectPtr<UPointLightComponent>> Lamps;
+    UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> Meshes;
+    TArray<TArray<FTransform>> Batches;
+    void StartRun(int32 Index, bool Arena = false);
+    void SetupScene();
+    void DrawScene(bool Rebuild);
+    void RefreshLights();
+    void ApplyBatches(bool Moving);
+};
+
+UCLASS()
+class AGridHUD : public AHUD
+{
+    GENERATED_BODY()
+  public:
+    virtual void DrawHUD() override;
+};

@@ -1,0 +1,10 @@
+{
+    "FileVersion": 3,
+    "EngineAssociation": "5.9",
+    "Category": "Games",
+    "TargetPlatforms": [ "Linux" ],
+    "Description": "SIGKILL | one of 6666",
+    "Modules": [
+        { "Name": "Sigkill", "Type": "Runtime", "LoadingPhase": "Default" }
+    ]
+}
