@@ -51,6 +51,7 @@ struct Geometry
     void district(const Session& s);
     void shaft();
     void copy(double t);
+    static void pose(Session& s, int index);
     void sign(V p, double yaw, const Str& text, double pixel, Skin color);
     void animate(const Session& s, double intro, bool shot);
     void daemon(const Foe& e, const Session& s);

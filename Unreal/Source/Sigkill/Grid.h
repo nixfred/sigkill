@@ -46,6 +46,9 @@ class AGridRunner : public APawn
     sk::Session Run;
     float Intro = 0, Skip = 0, Roll = -1;
     int32 Selected = 0, Unlocked = 0;
+    int32 GalleryFrame = -1;
+    double GalleryStart = 0;
+    bool HideGalleryHud = false;
     bool InMenu = false, HasShot = false, HasSave = false;
     UPROPERTY() TObjectPtr<UCameraComponent> Eye;
     UPROPERTY() TObjectPtr<UStaticMesh> Unit;

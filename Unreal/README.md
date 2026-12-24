@@ -4,9 +4,9 @@ An experimental native Linux port of the single-player game. This directory is a
 
 ## See the direction
 
-Open [the gallery](../docs/unreal.html) from a local checkout in Brave. Use the arrow keys to move between scenes, **G** to switch between the concept and the geometry, **F** for fullscreen, and click the image to hide the interface.
+Open [the gallery](../docs/unreal.html) from a local checkout in Brave. Use arrows or **1** through **7** for missions, **G** to cycle sources, **F** for fullscreen and **H** to hide the interface.
 
-The seven concept images are AI-generated targets. The comparison images show the C++ scene geometry posed using an offline CPU renderer with test lighting. Neither set is a capture of the Unreal runtime. The [prompts](../docs/media/unreal/prompts.txt) document the intended look.
+Engine and HUD are staged, first-person Vulkan SM6 captures from the packaged 0.2.3 game on Linux. They cover missions 02 through 06. The first scene showed only fog and lights during startup and the capture timed out before mission 07. Concept shows the seven AI-generated targets from the [art prompts](../docs/media/unreal/prompts.txt). Geometry shows the C++ models posed in an offline CPU renderer with test lighting.
 
 ## Scope
 
@@ -18,7 +18,7 @@ The seven concept images are AI-generated targets. The comparison images show th
 
 ## Build locally on Omarchy Linux
 
-Version 0.2.2 has passed a Linux editor build, headless game startup, the seven-district and arena smoke test, and a targeted Vulkan shader compilation test on Unreal 5.9.0. Headless tests do not measure graphics quality or frame rate.
+Version 0.2.4 passed editor and standalone development builds on Omarchy Linux with Unreal 5.9.0, including the packaged seven-district and arena smoke test and a headless gallery rehearsal. The 0.2.3 Vulkan test closed its window but exceeded the process shutdown limit. The revised 0.2.4 lighting and HUD need further visual checks. Interactive combat and frame rate remain unverified.
 
 Start with a prepared Linux source checkout of [Unreal Engine](https://www.unrealengine.com/ue-on-github) at `5.9.0-release`. Follow Epic's license and source setup instructions. Allow space for source, dependencies, intermediate files and shader data. Use an engine tree and local build directories on the machine where you will run the game.
 
@@ -66,9 +66,20 @@ For a standalone development build, run the following after asset generation. It
 
 ```bash
 "$UE/Engine/Build/BatchFiles/RunUAT.sh" BuildCookRun -project="$project" -noP4 -platform=Linux \
-  -clientconfig=Development -build -cook -stage -pak -archive -unattended \
+  -clientconfig=Development -SkipBuildEditor -build -cook -stage -pak -archive -unattended \
+  -AdditionalCookerOptions="-nullrhi -nosound -nop4 -nosplash" \
   -archivedirectory="$PWD/Unreal/Saved/Archive"
 ```
+
+Allow local IPv6 for AutomationTool if Zen uses `[::1]`. Test the archive before launching a window.
+
+```bash
+game="$PWD/Unreal/Saved/Archive/Linux/Sigkill.sh"
+"$game" -SigkillSmoke -nullrhi -nosound -unattended -stdout
+"$game" -SigkillGallery -nullrhi -nosound -unattended -stdout
+```
+
+The gallery rehearsal logs 14 capture points over 154 frames without writing images. For interactive play on a suitable Vulkan desktop, launch `"$game" -vulkan -sm6 -windowed -ResX=1280 -ResY=720`. A tiling compositor can change the window size. For staged screenshots instead, add `-SigkillGallery -nosound` in Development. It waits for visible mesh instances, captures pairs with and without the HUD, and requests exit after the last scene or 20 seconds of game time measured by the platform clock.
 
 ## Controls
 

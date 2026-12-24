@@ -28,13 +28,15 @@ void AGridRunner::SetupScene()
                TEXT("SIGKILL: missing circuit material or basic shapes. Run the editor target before cooking."));
         return;
     }
-    Mist->SetFogDensity(.018f);
+    Mist->SetFogDensity(.011f);
     Mist->SetVolumetricFog(true);
     Mist->SetVolumetricFogDistance(9500);
     Mist->SetVolumetricFogScatteringDistribution(.64f);
     Mist->SetFogInscatteringColor(FLinearColor(.022f, .044f, .064f));
     Eye->PostProcessSettings.bOverride_BloomIntensity = true;
-    Eye->PostProcessSettings.BloomIntensity = .42f;
+    Eye->PostProcessSettings.BloomIntensity = .26f;
+    Eye->PostProcessSettings.bOverride_AutoExposureBias = true;
+    Eye->PostProcessSettings.AutoExposureBias = -.75f;
     Eye->PostProcessSettings.bOverride_VignetteIntensity = true;
     Eye->PostProcessSettings.VignetteIntensity = .39f;
     Batches.SetNum(sk::Count * 2);
@@ -65,7 +67,7 @@ void AGridRunner::SetupScene()
         L->SetMobility(EComponentMobility::Movable);
         L->SetIntensityUnits(ELightUnits::Lumens);
         L->SetCastShadows(i == 1 || i == 4 || i == 7);
-        L->SetVolumetricScatteringIntensity(.75f);
+        L->SetVolumetricScatteringIntensity(.36f);
         L->SetAttenuationRadius(i < 15 ? 1750.f : 550.f);
         L->RegisterComponent();
         Lamps.Add(L);
@@ -100,7 +102,7 @@ void AGridRunner::RefreshLights()
         auto& L = Lamps[i];
         L->SetWorldLocation(WorldPoint({X, Y, Run.floor(X) + (Y == 0 ? 8. : 3.8)}));
         L->SetLightColor(Pigments[Y == 0 ? sk::Arc : i % 2 ? Id : Run.level == 6 ? sk::Gold : sk::Ice]);
-        L->SetIntensity(Scale * (Y == 0 ? 34000.f : 19000.f) *
+        L->SetIntensity(Scale * (Y == 0 ? 17000.f : 12000.f) *
                         (1.f + .06f * FMath::Sin(float(Run.clock) * 3 + i)));
     }
     Lamps[15]->SetWorldLocation(Eye->GetComponentLocation() + Eye->GetForwardVector() * 110);

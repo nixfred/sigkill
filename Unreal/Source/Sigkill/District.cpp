@@ -304,6 +304,113 @@ void Geometry::shaft()
     sign({-.5, -10, 7.3}, -.58, "NODE_MODULES", .16, Crimson);
 }
 
+// Fixed demo poses for comparing game builds to the offline geometry previews.
+void Geometry::pose(Session& s, int index)
+{
+    const Mission& m = s.mission();
+    s.clock = 4;
+    s.age = 4;
+    s.weapon = index == 6 ? 2 : index == 2 ? 8 : index == 1 ? 1 : 0;
+    s.guns[s.weapon].owned = true;
+    s.enemies.clear();
+    s.spawners.clear();
+    const char* goalId = nullptr;
+    switch (index)
+    {
+    case 0:
+        goalId = "pack";
+        if (!m.waves.empty())
+        {
+            s.spawn(m.waves[0], 0);
+            if (!s.enemies.empty())
+                s.enemies[0].pos = {-19, -1.4, 1.1};
+        }
+        break;
+    case 1:
+        goalId = "queue";
+        s.player = {-3, 4, 0};
+        s.yaw = -.54;
+        if (m.waves.size() > 3)
+            for (int i = 0; i < 10; ++i)
+                s.spawn(m.waves[3], i);
+        break;
+    case 2:
+        goalId = "cores";
+        s.player = {-9, 0, 0};
+        if (m.waves.size() > 2)
+            for (int i = 0; i < 4; ++i)
+                s.spawn(m.waves[2], i);
+        break;
+    case 3:
+        goalId = "hunter";
+        if (!m.waves.empty())
+            s.spawn(m.waves[0], 0);
+        if (m.waves.size() > 3)
+        {
+            s.spawn(m.waves[3], 0);
+            if (s.enemies.size() > 1)
+                s.enemies[1].pos = {-18, 2, 1.4};
+        }
+        break;
+    case 4:
+        goalId = "elites";
+        s.player = {4, 0, 0};
+        s.pitch = .27;
+        s.root = 3;
+        for (int i = 0; i < 3; ++i)
+            for (const auto& w : m.waves)
+                if (w.kind == "swarm")
+                {
+                    s.spawn(w, 0);
+                    if (!s.enemies.empty())
+                        s.enemies.back().pos = {12. + i * 1.7, -5. + i * 1.6, 4. - i * .42};
+                    break;
+                }
+        break;
+    case 5:
+        goalId = "dark";
+        s.dark = true;
+        s.blackout = .85;
+        s.player = {12, 0, -9};
+        s.pitch = .09;
+        for (const auto& w : m.waves)
+            if (w.kind == "black")
+            {
+                s.spawn(w, 0);
+                if (!s.enemies.empty())
+                {
+                    s.enemies.back().tell = 0;
+                    s.enemies.back().pos = {17., -.6, -6.8};
+                }
+            }
+        break;
+    case 6:
+        goalId = "nine";
+        s.rail = 3;
+        if (!m.waves.empty())
+            s.spawn(m.waves[0], 0);
+        s.player = {-7, 0, 0};
+        s.pitch = .22;
+        break;
+    default:
+        break;
+    }
+    for (auto& foe : s.enemies)
+        foe.asleep = false;
+    if (goalId)
+        for (int g = 0; g < static_cast<int>(m.goals.size()); ++g)
+            if (m.goals[g].id == goalId)
+            {
+                s.step = g;
+                s.progress = 0;
+                break;
+            }
+    s.effects.clear();
+    s.queue.clear();
+    s.caption.clear();
+    s.who.clear();
+}
+
 void Geometry::district(const Session& s)
 {
     const auto& city = s.mission().city;

@@ -22,14 +22,17 @@ void AGridHUD::DrawHUD()
     if (!Canvas || !PlayerOwner)
         return;
     auto* Pawn = Cast<AGridRunner>(PlayerOwner->GetPawn());
-    if (!Pawn)
+    if (!Pawn || Pawn->HideGalleryHud)
         return;
     const auto& S = Pawn->Run;
     const auto& M = S.mission();
     const float W = Canvas->SizeX, H = Canvas->SizeY;
+    if (W < 1 || H < 1)
+        return;
     const float U = FMath::Min(W / 1600, H / 900);
+    float OffsetX = 0, OffsetY = 0;
     auto Rect = [&](float X, float Y, float Width, float Height, FLinearColor C = Ink)
-    { DrawRect(C, X * U, Y * U, Width * U, Height * U); };
+    { DrawRect(C, (X + OffsetX) * U, (Y + OffsetY) * U, Width * U, Height * U); };
     auto Label =
         [&](const FString& Text, float X, float Y, FLinearColor Color = White, float Size = 1, bool Center = false)
     {
@@ -38,7 +41,8 @@ void AGridHUD::DrawHUD()
         GetTextSize(TEXT("Mg"), TW, TH, Font, 1);
         float Scale = U * Size * 21 / FMath::Max(TH, 1.f);
         GetTextSize(Text, TW, TH, Font, Scale);
-        float Left = Center ? X * U - TW * .5f : X * U;
+        float Left = (X + OffsetX) * U - (Center ? TW * .5f : 0.f);
+        Y += OffsetY;
         DrawText(Text, FLinearColor::Black, Left + U, (Y + 1) * U, Font, Scale);
         DrawText(Text, Color, Left, Y * U, Font, Scale);
     };
@@ -331,6 +335,9 @@ void AGridHUD::DrawHUD()
         Rect(825, 170, 720, 275);
         TextBlock(Txt(S.terminal), 850, 190, 59, Teal);
     }
+    // Bottom HUD occupies a 1600 x 900 design canvas even on a tiled desktop.
+    OffsetX = CX - 800.f;
+    OffsetY = 2 * CY - 900.f;
     if (S.cool > 0)
     {
         Rect(42, 655, 1000, 98);
@@ -372,6 +379,7 @@ void AGridHUD::DrawHUD()
                 Label(FString::Printf(TEXT("%s   %.1fs"), Types[Index], Active[Index]), 1280, 740 - 29 * Row++,
                       Teal);
     }
+    OffsetX = OffsetY = 0;
     if (S.jammed)
         Label(TEXT("ICE   /   jammed"), CX, CY + 63, Amber, 1, true);
     for (int Side : {-1, 1})

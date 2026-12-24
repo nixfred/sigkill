@@ -1,5 +1,17 @@
 # Unreal port changelog
 
+## 0.2.4 · 2026-12-24
+
+Linux standalone milestone `milestone/sigkill-unreal-linux-standalone-2026-12-24`
+
+- Anchored the weapon bar and subtitles to the lower edge on tall windows. Reduced fog, light intensity, exposure and bloom after the first Vulkan pass.
+- The gallery waits for rendered mesh instances before advancing, uses fewer frames per scene and reports incomplete runs separately. The standalone headless rehearsal reached all 14 points. A second hardware pass is still pending.
+
+## 0.2.3 · 2026-12-24
+
+- Packaged the Linux game and added staged camera poses for seven missions. The gallery compares concept art, CPU geometry and Unreal captures with and without the HUD.
+- Vulkan SM6 captured usable pairs for missions 02 through 06. Mission 01 showed fog and lights only, mission 07 missed the time limit and shutdown exceeded the service timeout.
+
 ## 0.2.2 · 2026-12-24
 
 Linux runtime milestone `milestone/sigkill-unreal-headless-2026-12-24`

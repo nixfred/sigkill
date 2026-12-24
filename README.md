@@ -21,7 +21,7 @@
 
 ## Where we are
 
-- **Unreal Engine 5.9 on Linux** is in development alongside the Godot game. See the [source build and test guide](Unreal/README.md) and [visual gallery](docs/unreal.html). Open the gallery locally and press G to compare the five art targets with early CPU renders. The playable releases and feature list below describe the Godot version.
+- **Unreal Engine 5.9 on Linux** is in development alongside the Godot game. See the [source build and test guide](Unreal/README.md) and [visual gallery](docs/unreal.html). Open the gallery locally and press G to compare staged Vulkan captures from five missions with the seven concept and CPU previews. The downloadable releases and feature list below describe the Godot version.
 
 - **Pre-alpha.** The latest release is [v0.33.0-prealpha](https://github.com/nixfred/sigkill/releases/tag/v0.33.0-prealpha) (build 33, 2026-10-30, a GitHub pre-release). It came before the opener, so the opener is on `main` only for now.
 - **Built and playable on `main`: the opener, the whole seven-mission campaign, the credits, all seven of M5's world features (W1 to W7), and P1 and P2, the two polish passes:**

@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SIGKILL // Unreal 5.9 visual targets</title>
+<title>SIGKILL // Unreal 5.9 district gallery</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#06090b;color:#f3f9f9;--ac:#69ffe2;font:14px system-ui,sans-serif;overflow:hidden}main{height:100dvh;display:grid;grid-template-rows:clamp(56px,7vh,88px) minmax(0,1fr) clamp(88px,13.5vh,180px);max-width:2400px;margin:auto}
 header,nav,.buttons,button,aside,header div{display:flex;align-items:center}header,aside{justify-content:space-between}header,nav{padding:0 3.25vw}header div{gap:1.3vw}header b{font:italic 1000 clamp(20px,2.1vw,46px) Arial,sans-serif;letter-spacing:-.065em}svg{width:1.6em;stroke:currentColor;fill:none;stroke-width:1.6}header svg{color:var(--ac);width:32px}small,button,label{font:600 clamp(10px,.78vw,17px) ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase}header small{color:#abbbc2}label{color:var(--ac)}button{border:0;background:none;font-family:inherit;color:inherit;cursor:pointer;padding:0;gap:10px}button:hover,button:focus-visible{color:var(--ac);outline:1px solid var(--ac);outline-offset:3px}
@@ -11,16 +11,35 @@ nav{gap:1vw;background:#080e11}nav button{isolation:isolate;position:relative;he
 body.clean main{grid-template-rows:0 100dvh 0}body.clean :is(aside,header,nav,figure:after){visibility:hidden}body.clean figure img{object-fit:contain}figure{cursor:zoom-in}body.clean figure{cursor:zoom-out}
 @media(max-width:750px){header small,.hide{display:none}nav button{font-size:10px;letter-spacing:0;padding:4px}p{max-width:67vw}h1{font-size:8vw}aside{align-items:start;flex-direction:column;gap:15px}figure img{object-fit:contain}figure:after{background:none}main{grid-template-rows:56px 1fr 70px}aside{bottom:2%}figure:not(body.clean figure) img{height:58%}aside p{max-width:93vw}.buttons{position:absolute;right:0;bottom:0;transform:translateY(120%)}aside{padding-bottom:55px}.buttons{bottom:60px}}
 @media(max-height:570px){aside p{display:none}h1{font-size:36px}main{grid-template-rows:44px 1fr 60px}}
-#compare{border:1px solid var(--ac);border-radius:3px;padding:7px 11px;color:var(--ac)}
-@media(max-width:560px){header svg:first-child:not(button svg){display:none}#compare{font-size:10px;padding:7px;letter-spacing:0}header label{letter-spacing:0}}
+#modes{gap:0;padding:3px;border:1px solid #2e4045;border-radius:5px;background:#0c1419}
+#modes button{font:600 clamp(11px,.78vw,16px) ui-monospace,monospace;padding:8px 1.1vw;border-radius:3px;letter-spacing:.04em}
+#modes [aria-pressed=true]{background:var(--ac);color:#051314}
+#origin{display:block;color:var(--ac);margin-bottom:1.45em;line-height:1.5}
+body.clean #origin{display:none}
+@media(min-width:901px){
+ body:not(.clean) figure{display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr) clamp(280px,21vw,460px);background:#06090b;border-block:1px solid #233238}
+ body:not(.clean) figure:after{display:none}
+ body:not(.clean) figure img{object-fit:contain;position:static;min-height:0;min-width:0;width:100%;height:100%;grid-column:1;grid-row:1}
+ aside{position:relative;inset:auto;grid-column:2;flex-direction:column;align-items:start;height:100%;padding:clamp(18px,2.1vw,56px);background:linear-gradient(155deg,color-mix(in srgb,var(--ac) 9%,#061014),#091014 48%);border-left:1px solid #213238;cursor:default}
+ #origin{min-height:5.4em;margin-bottom:clamp(14px,6vh,90px)}
+ h1{font-size:clamp(33px,3.3vw,80px);margin:2.2vh 0}
+ p{font-size:clamp(15px,1.07vw,23px);line-height:1.52;text-wrap:pretty}
+ .buttons{width:100%;justify-content:flex-end}
+ #count{margin-right:auto;color:var(--ac)}
+ @media(max-height:630px){#origin{min-height:0;margin-bottom:12px}h1{font-size:32px}aside{padding:16px}}
+}
+@media(max-width:1050px){header small{display:none}}
+@media(max-width:900px){#origin{margin-bottom:5px}figure img{object-fit:contain;object-position:center top;height:65%}aside p{max-width:68vw}h1{font-size:32px;margin:5px 0}header svg:not(button svg){display:none}#modes button{padding:7px;letter-spacing:0}body.clean figure img{object-position:center;height:100%}figure:after{display:none}}
+@media(max-width:560px){header{padding:0 2vw}header b{font-size:16px}#modes button{font-size:10px;padding:7px 5px}aside p{max-width:94vw}aside{padding-bottom:0}aside .buttons{bottom:0;transform:none;top:0;align-items:start}aside .buttons button{width:32px}#origin{max-width:66vw}body:not(.clean) figure img{height:58%}}
 @media(max-width:900px){nav button{justify-content:center}nav span{display:none}nav button:before{content:attr(data-index)}}
+#modes button:disabled{opacity:.45;cursor:default;outline:none}
 </style>
 <main>
-<header><div><svg viewBox="0 0 32 32"><path d="M16 2 29 9v14l-13 7L3 23V9Z M9 12l5 4-5 4m7 0h7"/></svg><b>SIGKILL</b><small>Unreal Engine 5.9 &nbsp; / &nbsp; Visual targets</small></div>
-<div><label id="view">AI concept art</label><button id="compare" title="Toggle concept art and CPU geometry preview (G)">See geometry</button><button id="expand" aria-label="Toggle fullscreen" title="Toggle fullscreen (F)"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button></div></header>
+<header><div><svg viewBox="0 0 32 32"><path d="M16 2 29 9v14l-13 7L3 23V9Z M9 12l5 4-5 4m7 0h7"/></svg><b>SIGKILL</b><small>Unreal 5.9 &nbsp; / &nbsp; Linux &nbsp; / &nbsp; 0.2.3</small></div>
+<div><div id="modes" role="group" aria-label="Image source"></div><button id="expand" aria-label="Toggle fullscreen" title="Toggle fullscreen (F)"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button></div></header>
 <figure title="Click for the full image. Click again to return."><img id="still" alt="">
-<aside><div aria-live="polite"><label id="tag"></label><h1></h1><p></p></div>
-<div class="buttons"><small class="hide" id="count"></small><button id="prev" aria-label="Previous concept"><svg viewBox="0 0 24 24"><path d="M21 12H3m8 8-8-8 8-8"/></svg></button><button id="next" aria-label="Next concept"><svg viewBox="0 0 24 24"><path d="M3 12h18M13 4l8 8-8 8"/></svg></button></div></aside></figure>
+<aside><div aria-live="polite"><small id="origin"></small><label id="tag"></label><h1></h1><p></p></div>
+<div class="buttons"><small class="hide" id="count"></small><button id="prev" aria-label="Previous district"><svg viewBox="0 0 24 24"><path d="M21 12H3m8 8-8-8 8-8"/></svg></button><button id="next" aria-label="Next district"><svg viewBox="0 0 24 24"><path d="M3 12h18M13 4l8 8-8 8"/></svg></button></div></aside></figure>
 <nav aria-label="Game scenes"></nav>
 </main>
 <script>
@@ -33,18 +52,45 @@ const scenes=[
 ['nohup','06','nohup','Oldest directory','The link goes quiet. Black ICE is on the floor. Somewhere below it, a shell is still typing.','#91d4ff'],
 ['core','07','kill -9','Core lattice','All three worlds overlap here. The shell has been waiting for you.','#ff976b']
 ]
-const $=s=>document.querySelector(s),src=s=>'media/unreal/'+s[0]+'.png'
-let current=0,geometry=location.hash==='#geometry'
+const $=s=>document.querySelector(s)
+const sources=[
+ ['unreal','Engine','Vulkan SM6 / staged scene'],
+ ['hud','HUD','Vulkan SM6 / staged with HUD'],
+ ['concept','Concept','AI concept art / visual target'],
+ ['geometry','Geometry','CPU geometry / test lighting']
+]
+let current=0,mode=Math.max(0,sources.findIndex(m=>m[0]===location.hash.slice(1)))
+const captured=s=>s[0]!=='login' && s[0]!=='core'
+const sourceIndex=s=>mode<2&&!captured(s)?2:mode
+const src=s=>{
+ const kind=sourceIndex(s)
+ return 'media/unreal/'+s[0]+(kind===2?'':'-'+sources[kind][0])+(kind<2?'.webp':'.png')
+}
+sources.forEach(([key,name,info],i)=>{
+ const button=document.createElement('button')
+ button.textContent=name;button.title=info+' (G to cycle)';button.onclick=()=>{mode=i;show(current)}
+ $('#modes').append(button)
+})
 function show(i){
  current=(i+scenes.length)%scenes.length
  const s=scenes[current]
- $('#still').src=geometry?src(s).replace('.png','-geometry.png'):src(s)
- $('#still').alt=s[3]+(geometry?' CPU geometry preview':' concept art')
- $('#view').textContent=geometry?'CPU preview':'AI concept art'
- $('#compare').textContent=geometry?'See concept':'See geometry'
+ const shown=sourceIndex(s)
+ const [key,,info]=sources[shown]
+ $('#still').src=src(s)
+ $('#still').alt=s[3]+' / '+info
+ $('#origin').textContent=captured(s)?info:info+' · Engine capture pending'
+ document.querySelectorAll('#modes button').forEach((b,j)=>{
+  b.disabled=j<2&&!captured(s)
+  b.setAttribute('aria-pressed',String(j===shown))
+ })
+ document.querySelectorAll('nav img').forEach((im,j)=>{if(im.getAttribute('src')!==src(scenes[j]))im.src=src(scenes[j])})
+ const hash='?scene='+s[0]+'#'+key
+ if(location.search+location.hash!==hash){
+  try{history.replaceState(null,'',hash)}catch(error){if(error.name!=='SecurityError')throw error}
+ }
  $('#count').textContent=s[1]+'  /  '+String(scenes.length).padStart(2,'0')
  $('#tag').textContent='Mission '+s[1]+'   /   '+s[2]
- $('h1').textContent=s[3];$('p').textContent=geometry?'Early game geometry rendered on the CPU with test lighting. Unreal materials and post effects are still in development.':s[4]
+ $('h1').textContent=s[3];$('p').textContent=s[4]
  document.body.style.setProperty('--ac',s[5])
  document.querySelectorAll('nav button').forEach((b,j)=>b.setAttribute('aria-current',String(j===current)))
 }
@@ -55,11 +101,10 @@ scenes.forEach((s,i)=>{
  im.alt='';im.src=src(s);b.append(im,caption);b.onclick=()=>show(i);$('nav').append(b)
 })
 const clean=()=>document.body.classList.toggle('clean')
-const compare=()=>{geometry=!geometry;show(current)}
-$('#compare').onclick=compare
+const compare=()=>{mode=captured(scenes[current])?(mode+1)%sources.length:(mode===3?2:3);show(current)}
 const full=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()
 $('#expand').onclick=full;$('#prev').onclick=()=>show(current-1);$('#next').onclick=()=>show(current+1)
-$('figure').onclick=e=>{if(!e.target.closest('button'))clean()}
+$('figure').onclick=e=>{if(!e.target.closest('aside'))clean()}
 onkeydown=e=>{
  if(e.key==='ArrowRight')show(current+1)
  if(e.key==='ArrowLeft')show(current-1)
@@ -69,6 +114,7 @@ onkeydown=e=>{
  if(e.key==='h')clean()
  if(/^[1-9]$/.test(e.key)&&+e.key<=scenes.length)show(+e.key-1)
 }
-show(Math.max(0,scenes.findIndex(s=>s[0]===new URLSearchParams(location.search).get('scene'))))
+const which=new URLSearchParams(location.search).get('scene') || (mode<2?'nohup':'login')
+show(Math.max(0,scenes.findIndex(s=>s[0]===which)))
 </script>
 </html>

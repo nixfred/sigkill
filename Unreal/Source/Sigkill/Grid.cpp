@@ -1,5 +1,7 @@
 #include "Grid.h"
 #include "District.h"
+#include "UnrealClient.h"
+#include "Engine/Engine.h"
 #include "Camera/CameraComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Misc/CommandLine.h"
@@ -40,11 +42,6 @@ void AGridRunner::BeginPlay()
 {
     Super::BeginPlay();
     SetActorTransform(FTransform::Identity);
-    if (auto* PC = Cast<APlayerController>(GetController()))
-    {
-        PC->SetInputMode(FInputModeGameOnly());
-        PC->bShowMouseCursor = false;
-    }
     HasSave = GConfig->GetInt(TEXT("Sigkill"), TEXT("Unlocked"), Unlocked, GGameUserSettingsIni);
     Unlocked = FMath::Clamp(Unlocked, 0, 6);
     SetupScene();
@@ -58,6 +55,19 @@ void AGridRunner::BeginPlay()
     UE_LOG(LogTemp, Display, TEXT("SIGKILL runner initialized. %d light sources, %d mesh batches"), Lamps.Num(),
            Meshes.Num());
 #if !UE_BUILD_SHIPPING
+    // Explicit visual regression mode. Capture the game viewport only.
+    if (FParse::Param(FCommandLine::Get(), TEXT("SigkillGallery")))
+    {
+        GalleryFrame = 0;
+        GEngine->SetMaxFPS(30.f);
+        if (auto* PC = Cast<APlayerController>(GetController()))
+        {
+            PC->SetInputMode(FInputModeUIOnly());
+            PC->bShowMouseCursor = true;
+        }
+        Run.begin(0);
+        return;
+    }
     // This check uses the actual pawn, content loader and instance components.
     // Run only by explicit opt-in on a headless development build. Never touch progress.
     if (FParse::Param(FCommandLine::Get(), TEXT("SigkillSmoke")) &&
@@ -92,6 +102,11 @@ void AGridRunner::BeginPlay()
         return;
     }
 #endif
+    if (auto* PC = Cast<APlayerController>(GetController()))
+    {
+        PC->SetInputMode(FInputModeGameOnly());
+        PC->bShowMouseCursor = false;
+    }
     StartRun(Unlocked);
     if (HasSave)
         InMenu = true;
@@ -127,6 +142,70 @@ void AGridRunner::Tick(float DeltaSeconds)
     auto* PC = Cast<APlayerController>(GetController());
     if (!PC)
         return;
+#if !UE_BUILD_SHIPPING
+    if (GalleryFrame >= 0)
+    {
+        constexpr int FramesPerScene = 22;
+        constexpr int StillFrame = 14;
+        const int Scene = GalleryFrame / FramesPerScene;
+        const int Frame = GalleryFrame % FramesPerScene;
+        if (!GalleryFrame)
+            GalleryStart = FPlatformTime::Seconds();
+        const bool Done = Scene >= int(sk::story().size());
+        if (Done || FPlatformTime::Seconds() - GalleryStart >= 20.)
+        {
+            if (Done)
+            {
+                UE_LOG(LogTemp, Display, TEXT("SIGKILL gallery finished after %d frames"), GalleryFrame);
+            }
+            else
+            {
+                UE_LOG(LogTemp, Warning, TEXT("SIGKILL gallery incomplete at frame %d (time limit)"), GalleryFrame);
+            }
+            FPlatformMisc::RequestExit(false);
+            return;
+        }
+        if (!Frame)
+        {
+            Run.begin(Scene);
+            sk::Geometry::pose(Run, Scene);
+            auto P = Run.eye();
+            Eye->SetWorldLocationAndRotation(FVector(P.x, P.y, P.z) * 100.,
+                                             FRotator(Run.pitch * 360 / sk::tau, Run.yaw * 360 / sk::tau, 0));
+            Eye->SetFieldOfView(94);
+        }
+        // A cold Vulkan pipeline can display lights before the mesh proxies are ready.
+        const bool Headless = FParse::Param(FCommandLine::Get(), TEXT("nullrhi"));
+        if (GalleryFrame == 1 && !Headless)
+        {
+            bool Visible = false;
+            for (const auto& Batch : Meshes)
+            {
+                if (!Batch->GetInstanceCount())
+                    continue;
+                if (Batch->IsPSOPrecaching())
+                    return;
+                Visible |= Batch->GetLastRenderTimeOnScreen() > 0.f;
+            }
+            if (!Visible)
+                return;
+        }
+        HideGalleryHud = Frame <= StillFrame;
+        // Hold the pose while collecting the pair so only the HUD changes.
+        Run.clock = Run.age = 4. + (FMath::Min(Frame, StillFrame) - StillFrame) / 30.;
+        DrawScene(Frame == 0);
+        if (Frame == StillFrame || Frame == FramesPerScene - 3)
+        {
+            const FString Label =
+                FString::Printf(TEXT("Sigkill-%02d-%s"), Scene + 1, HideGalleryHud ? TEXT("Scene") : TEXT("HUD"));
+            UE_LOG(LogTemp, Display, TEXT("SIGKILL gallery frame %s"), *Label);
+            if (!Headless)
+                FScreenshotRequest::RequestScreenshot(Label, false, true, false, FIntRect(), true);
+        }
+        ++GalleryFrame;
+        return;
+    }
+#endif
     const float Dt = FMath::Min(DeltaSeconds, .1f);
     auto Press = [&](FKey K) { return PC->WasInputKeyJustPressed(K); };
     auto Hold = [&](FKey K) { return PC->IsInputKeyDown(K); };

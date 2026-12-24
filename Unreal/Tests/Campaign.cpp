@@ -226,6 +226,16 @@ int main()
         scene.district(s);
         assert(scene.parts.size() > 3000);
         std::cout << scene.parts.size() << " static instances ";
+        Session preview = s;
+        Geometry::pose(preview, i);
+        constexpr const char* goalsByScene[] = {"pack", "queue", "cores", "hunter", "elites", "dark", "nine"};
+        assert(preview.goal().id == goalsByScene[i]);
+        assert(!preview.enemies.empty() && preview.queue.empty() && preview.effects.empty());
+        assert(preview.guns[preview.weapon].owned && preview.player.z == preview.floor(preview.player.x));
+        Geometry still;
+        still.animate(preview, 0, false);
+        for (auto& p : still.parts)
+            assert(std::isfinite(p.p.len() + p.size.len()) && p.size.x > 0 && p.size.y > 0 && p.size.z > 0);
         for (auto& w : m.waves)
             s.spawn(w, 0);
         scene.animate(s, 0, false);
