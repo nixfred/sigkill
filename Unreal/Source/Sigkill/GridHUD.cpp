@@ -6,6 +6,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameUserSettings.h"
 #include "Misc/ConfigCacheIni.h"
+#include "RHIGlobals.h"
 
 namespace
 {
@@ -69,6 +70,8 @@ void AGridHUD::DrawHUD()
     const float CX = W / (2 * U), CY = H / (2 * U);
     if (Pawn->InMenu)
     {
+        OffsetX = CX - 800;
+        OffsetY = CY - 450;
         DrawRect(Ink, 0, 0, W, H);
         Label(TEXT("SIGKILL"), 90, 60, Teal, 3.4f);
         Label(TEXT("user@workstation   /   select session"), 96, 155);
@@ -97,12 +100,18 @@ void AGridHUD::DrawHUD()
                   825, 300, 60, White);
         if (auto* Settings = UGameUserSettings::GetGameUserSettings())
         {
-            const TCHAR* Presets[] = {TEXT("Custom"), TEXT("Low"),  TEXT("Medium"),
-                                      TEXT("High"),   TEXT("Epic"), TEXT("Cinematic")};
-            int Index = FMath::Clamp(Settings->GetOverallScalabilityLevel() + 1, 0, 5);
+            const TCHAR* Presets[] = {TEXT("Custom"), TEXT("Low"), TEXT("Medium"), TEXT("High"), TEXT("Epic")};
+            const int Index = FMath::Clamp(Settings->GetOverallScalabilityLevel() + 1, 0, 4);
             Label(TEXT("GRAPHICS   /   LEFT + RIGHT"), 825, 565, Teal);
             Label(FString::Printf(TEXT("<   %s   >"), Presets[Index]), 825, 608, White, 1.4f);
+            Label(GRHIAdapterName.Left(42), 1050, 614, White, .85f);
         }
+        Label(TEXT("MOUSE SENSITIVITY"), 825, 672, Teal);
+        Label(FString::Printf(TEXT("%d%%"), Pawn->Look.mousePercent), 1100, 672, White, 1.1f);
+        Label(TEXT("- / +   or mouse wheel"), 1210, 672);
+        Label(TEXT("INVERT Y"), 825, 719, Teal);
+        Label(Pawn->Look.invertY ? TEXT("ON") : TEXT("OFF"), 1100, 719, White, 1.1f);
+        Label(TEXT("Y   or top face button"), 1210, 719);
         Label(TEXT("Up / Down    select        Enter    launch        Esc    resume        O    opener        Q   "
                    " quit"),
               95, 795, Teal);

@@ -18,7 +18,7 @@ Engine and HUD are staged, first-person Vulkan SM6 captures from the packaged 0.
 
 ## Build locally on Omarchy Linux
 
-Version 0.2.4 passed editor and standalone development builds on Omarchy Linux with Unreal 5.9.0, including the packaged seven-district and arena smoke test and a headless gallery rehearsal. The 0.2.3 Vulkan test closed its window but exceeded the process shutdown limit. The revised 0.2.4 lighting and HUD need further visual checks. Interactive combat and frame rate remain unverified.
+Version 0.2.5 passed editor and standalone development builds on Omarchy Linux with Unreal 5.9.0, the packaged seven-district and arena smoke test, and a headless gallery rehearsal. A short offscreen Vulkan test on an RTX 5070 Laptop GPU reproduced the 5106 × 2103 window size, recovered a saved Cinematic preset to High, switched to Epic and exited cleanly. Sustained interactive combat and frame rate remain unverified.
 
 Start with a prepared Linux source checkout of [Unreal Engine](https://www.unrealengine.com/ue-on-github) at `5.9.0-release`. Follow Epic's license and source setup instructions. Allow space for source, dependencies, intermediate files and shader data. Use an engine tree and local build directories on the machine where you will run the game.
 
@@ -81,6 +81,12 @@ game="$PWD/Unreal/Saved/Archive/Linux/Sigkill.sh"
 
 The gallery rehearsal logs 14 capture points over 154 frames without writing images. For interactive play on a suitable Vulkan desktop, launch `"$game" -vulkan -sm6 -windowed -ResX=1280 -ResY=720`. A tiling compositor can change the window size. For staged screenshots instead, add `-SigkillGallery -nosound` in Development. It waits for visible mesh instances, captures pairs with and without the HUD, and requests exit after the last scene or 20 seconds of game time measured by the platform clock.
 
+### Graphics diagnostics
+
+The Esc menu displays the active graphics adapter. Development builds log the viewport size, quality level and GPU memory use and budget every five seconds, on resize and around preset changes. Look for `SIGKILL graphics` in `Sigkill/Saved/Logs/Sigkill.log` inside the Linux package. Add `-stdout -FullStdOutLogOutput -forcelogflush` to the launch command to follow the log in a terminal and flush each line while diagnosing a crash.
+
+Tiling can expand a window beyond the requested dimensions. Unreal limits the 3D scene to the pixel count of 2560 × 1440 before upscaling and keeps the temporal history at output resolution. The HUD retains the window resolution. Gameplay presets stop at Epic. Existing Cinematic settings recover to High on launch.
+
 ## Controls
 
 | Keys | Action |
@@ -98,9 +104,13 @@ The gallery rehearsal logs 14 capture points over 154 frames without writing ima
 | Tab, R | Inspect processes and restart the mission |
 | Esc | Open or leave the session menu |
 | Menu Up or Down, Enter | Select and launch a mission or the free arena |
-| Menu Left or Right | Change engine quality from Low through Cinematic |
+| Menu Left or Right | Change graphics quality from Low through Epic |
+| Menu - or +, mouse wheel | Adjust mouse sensitivity from 10% to 300% in 5% steps, default 100% |
+| Menu Y or top gamepad face button | Invert vertical look for mouse and right stick, default off |
 | Menu O, Q | Replay the opener or quit |
 | Enter after a mission | Advance after the closing dialogue or retry after death |
+
+Both look preferences save immediately. Mouse sensitivity leaves the right stick speed unchanged.
 
 ## The opener
 

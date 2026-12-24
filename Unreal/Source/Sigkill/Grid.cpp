@@ -16,6 +16,34 @@
 #include "Sound/SoundBase.h"
 #include "Misc/PackageName.h"
 #include "Misc/ConfigCacheIni.h"
+#include "DynamicRHI.h"
+#include "RHIStats.h"
+
+namespace
+{
+constexpr int MaxPlayQuality = 3; // Epic. The film preset can exhaust Vulkan memory in one frame.
+
+void ApplyQuality(UGameUserSettings& Settings, int Quality)
+{
+    Settings.SetOverallScalabilityLevel(FMath::Clamp(Quality, 0, MaxPlayQuality));
+    Settings.ApplyNonResolutionSettings();
+    Settings.SaveSettings();
+}
+}
+
+void AGridRunner::LogGraphics(const TCHAR* Reason)
+{
+#if !UE_BUILD_SHIPPING
+    const auto* Settings = UGameUserSettings::GetGameUserSettings();
+    FRHIMemoryStats Memory;
+    RHIGetMemoryStats(Memory);
+    UE_LOG(LogTemp, Display,
+           TEXT("SIGKILL graphics %s: %s / %s, viewport=%dx%d, quality=%d, VRAM used/budget=%llu/%llu MiB"),
+           Reason, GDynamicRHI->GetName(), *GRHIAdapterName, LastViewport.X, LastViewport.Y,
+           Settings ? Settings->GetOverallScalabilityLevel() : -1, Memory.UsedLocal >> 20, Memory.BudgetLocal >> 20);
+    NextGraphicsLog = FPlatformTime::Seconds() + 5.;
+#endif
+}
 
 AGridMode::AGridMode()
 {
@@ -44,6 +72,21 @@ void AGridRunner::BeginPlay()
     SetActorTransform(FTransform::Identity);
     HasSave = GConfig->GetInt(TEXT("Sigkill"), TEXT("Unlocked"), Unlocked, GGameUserSettingsIni);
     Unlocked = FMath::Clamp(Unlocked, 0, 6);
+    int32 Percent = Look.mousePercent;
+    GConfig->GetInt(TEXT("Sigkill"), TEXT("MouseSensitivityPercent"), Percent, GGameUserSettingsIni);
+    Look.setSensitivity(Percent);
+    GConfig->GetBool(TEXT("Sigkill"), TEXT("InvertY"), Look.invertY, GGameUserSettingsIni);
+    UE_LOG(LogTemp, Display, TEXT("SIGKILL look: mouse %d%%, invert Y %s"), Look.mousePercent,
+           Look.invertY ? TEXT("ON") : TEXT("OFF"));
+    if (auto* Settings = UGameUserSettings::GetGameUserSettings())
+    {
+        if (Settings->GetShadowQuality() > MaxPlayQuality || Settings->GetGlobalIlluminationQuality() > MaxPlayQuality)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("SIGKILL recovering saved Cinematic preset at High"));
+            ApplyQuality(*Settings, 2);
+        }
+    }
+    LogGraphics(TEXT("startup"));
     SetupScene();
     for (auto* Name : GridAudio::Names)
     {
@@ -143,6 +186,14 @@ void AGridRunner::Tick(float DeltaSeconds)
     if (!PC)
         return;
 #if !UE_BUILD_SHIPPING
+    FIntPoint Viewport;
+    PC->GetViewportSize(Viewport.X, Viewport.Y);
+    if (Viewport != LastViewport || FPlatformTime::Seconds() >= NextGraphicsLog)
+    {
+        const bool Resized = Viewport != LastViewport;
+        LastViewport = Viewport;
+        LogGraphics(Resized ? TEXT("resize") : TEXT("sample"));
+    }
     if (GalleryFrame >= 0)
     {
         constexpr int FramesPerScene = 22;
@@ -218,15 +269,32 @@ void AGridRunner::Tick(float DeltaSeconds)
     }
     if (InMenu)
     {
+        const bool Toggle = Press(EKeys::Y) || Press(EKeys::Gamepad_FaceButton_Top);
+        const int Step = int(Press(EKeys::Equals) || Press(EKeys::Add) || Press(EKeys::MouseScrollUp)) -
+                         int(Press(EKeys::Hyphen) || Press(EKeys::Subtract) || Press(EKeys::MouseScrollDown));
+        const int Previous = Look.mousePercent;
+        Look.setSensitivity(Previous + 5 * Step);
+        if (Toggle || Previous != Look.mousePercent)
+        {
+            if (Toggle)
+                Look.invertY = !Look.invertY;
+            GConfig->SetInt(TEXT("Sigkill"), TEXT("MouseSensitivityPercent"), Look.mousePercent, GGameUserSettingsIni);
+            GConfig->SetBool(TEXT("Sigkill"), TEXT("InvertY"), Look.invertY, GGameUserSettingsIni);
+            GConfig->Flush(false, GGameUserSettingsIni);
+        }
         if (auto* Settings = UGameUserSettings::GetGameUserSettings())
         {
             const int Change = int(Press(EKeys::Right)) - int(Press(EKeys::Left));
             if (Change)
             {
-                int Quality = Settings->GetOverallScalabilityLevel();
-                Settings->SetOverallScalabilityLevel(Quality < 0 ? 2 : FMath::Clamp(Quality + Change, 0, 4));
-                Settings->ApplyNonResolutionSettings();
-                Settings->SaveSettings();
+                const int Quality = Settings->GetOverallScalabilityLevel();
+                const int Target = Quality < 0 ? 2 : FMath::Clamp(Quality + Change, 0, MaxPlayQuality);
+                if (Quality != Target)
+                {
+                    LogGraphics(TEXT("before preset change"));
+                    ApplyQuality(*Settings, Target);
+                    LogGraphics(TEXT("applied preset"));
+                }
             }
         }
         if (Press(EKeys::Up) || Press(EKeys::Gamepad_DPad_Up))
@@ -306,8 +374,8 @@ void AGridRunner::Tick(float DeltaSeconds)
               PC->GetInputAnalogKeyState(EKeys::Gamepad_LeftX);
     double DX, DY;
     PC->GetInputMouseDelta(DX, DY);
-    I.dx = DX * .0022 + PC->GetInputAnalogKeyState(EKeys::Gamepad_RightX) * Dt * 2.62;
-    I.dy = -DY * .0022 + PC->GetInputAnalogKeyState(EKeys::Gamepad_RightY) * Dt * 2.62;
+    Look.apply(I, DX, DY, PC->GetInputAnalogKeyState(EKeys::Gamepad_RightX),
+               PC->GetInputAnalogKeyState(EKeys::Gamepad_RightY), Dt);
     I.jump = Press(EKeys::SpaceBar) || Press(EKeys::Gamepad_FaceButton_Bottom);
     I.crouch = Hold(EKeys::X);
     I.slide = Press(EKeys::C) || Press(EKeys::Gamepad_FaceButton_Right);

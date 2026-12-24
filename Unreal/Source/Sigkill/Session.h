@@ -32,6 +32,21 @@ struct Input
     bool jump = false, slide = false, crouch = false, aim = false, fire = false, reload = false;
     bool stop = false, root = false, vision = false, breaker = false, cycle = false, audit = false;
 };
+struct LookSettings
+{
+    int mousePercent = 100;
+    bool invertY = false;
+
+    void setSensitivity(int percent) { mousePercent = std::clamp(percent, 10, 300); }
+    void apply(Input& in, double mx, double my, double rx, double ry, double dt) const
+    {
+        const double scale = .0022 * (mousePercent / 100.);
+        in.dx = mx * scale + rx * dt * 2.62;
+        in.dy = -my * scale + ry * dt * 2.62;
+        if (invertY)
+            in.dy = -in.dy;
+    }
+};
 struct Foe
 {
     const Wave* wave;

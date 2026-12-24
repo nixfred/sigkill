@@ -4,6 +4,30 @@
 #include <iostream>
 using namespace sk;
 
+static void checkLook()
+{
+    auto near = [](double a, double b) { return std::abs(a - b) < 1e-12; };
+    LookSettings look;
+    Input in;
+    in.forward = .75;
+    in.aim = true;
+    look.apply(in, 100, 40, 0, 0, .02);
+    assert(look.mousePercent == 100 && !look.invertY);
+    assert(near(in.dx, .22) && near(in.dy, -.088));
+    look.setSensitivity(-50);
+    assert(look.mousePercent == 10);
+    look.setSensitivity(500);
+    assert(look.mousePercent == 300);
+    look.setSensitivity(250);
+    look.apply(in, 50, -20, 1, -.5, .1);
+    assert(near(in.dx, .275 + .262) && near(in.dy, .11 - .131));
+    const Input mixed = in;
+    look.invertY = true;
+    look.apply(in, 50, -20, 1, -.5, .1);
+    assert(near(in.dx, mixed.dx) && near(in.dy, -mixed.dy));
+    assert(in.forward == .75 && in.aim);
+}
+
 // Keep the viewmodels in front of the near plane, even looking nearly straight up or down.
 static void checkArsenal()
 {
@@ -211,6 +235,7 @@ static void checkAudit()
 // Use the public movement and weapon inputs for the independent combat checks below.
 int main()
 {
+    checkLook();
     checkArsenal();
     checkOpening();
     checkIce();

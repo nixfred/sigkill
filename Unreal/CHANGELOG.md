@@ -1,5 +1,11 @@
 # Unreal port changelog
 
+## 0.2.5 · 2026-12-24
+
+- Added saved mouse sensitivity and Invert Y to the Esc menu, alongside the active graphics adapter.
+- Limited scene resolution and temporal history after two Vulkan memory allocation failures on an ultrawide display. Gameplay presets now stop at Epic. Saved Cinematic settings recover to High.
+- Development builds log GPU memory usage, viewport and quality changes. A 160-frame offscreen Vulkan check at 5106 × 2103 switched from High to Epic and exited normally.
+
 ## 0.2.4 · 2026-12-24
 
 Linux standalone milestone `milestone/sigkill-unreal-linux-standalone-2026-12-24`

@@ -44,6 +44,10 @@ class AGridRunner : public APawn
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
     sk::Session Run;
+    sk::LookSettings Look;
+    void LogGraphics(const TCHAR* Reason);
+    FIntPoint LastViewport = FIntPoint::ZeroValue;
+    double NextGraphicsLog = 0;
     float Intro = 0, Skip = 0, Roll = -1;
     int32 Selected = 0, Unlocked = 0;
     int32 GalleryFrame = -1;
