@@ -4,6 +4,10 @@
     "Category": "Games",
     "TargetPlatforms": [ "Linux" ],
     "Description": "SIGKILL | one of 6666",
+    "Plugins": [
+        { "Name": "EnhancedInput", "Enabled": true },
+        { "Name": "AndroidFileServer", "Enabled": false }
+    ],
     "Modules": [
         { "Name": "Sigkill", "Type": "Runtime", "LoadingPhase": "Default" }
     ]

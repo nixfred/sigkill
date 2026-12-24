@@ -18,6 +18,8 @@ The seven concept images are AI-generated targets. The comparison images show th
 
 ## Build locally on Omarchy Linux
 
+Version 0.2.2 has passed a Linux editor build, headless game startup, the seven-district and arena smoke test, and a targeted Vulkan shader compilation test on Unreal 5.9.0. Headless tests do not measure graphics quality or frame rate.
+
 Start with a prepared Linux source checkout of [Unreal Engine](https://www.unrealengine.com/ue-on-github) at `5.9.0-release`. Follow Epic's license and source setup instructions. Allow space for source, dependencies, intermediate files and shader data. Use an engine tree and local build directories on the machine where you will run the game.
 
 Run these commands from the repository root, with `UE` set to the absolute path of that checkout. First compile the editor target and its shader worker. The first compile can take hours.
@@ -44,6 +46,14 @@ For a development check without graphics, the following command loads all seven 
 
 ```bash
 "$editor" "$project" -game -SigkillSmoke -nullrhi -nosound -unattended -nop4 -nosplash -stdout -benchmark -fps=60 -seconds=10
+```
+
+Compile the generated surface for the configured Linux shader targets without a display. The commandlet should find exactly one material. Check the log for compiler errors and fallback materials.
+
+```bash
+"$editor" "$project" -run=CompileShadersTestBed -TargetPlatform=Linux \
+  -Materials=/Game/Generated/M_Circuit.M_Circuit -ExcludeDefaultMaterials -ExcludeGlobalShaders \
+  -nullrhi -nosound -unattended -nop4 -nosplash -stdout -corelimit=5 -physicalcorelimit=5
 ```
 
 A rendered interactive session needs a Vulkan SM6 capable system. Start it from a terminal on that system once the editor and assets are ready.

@@ -1,5 +1,13 @@
 # Unreal port changelog
 
+## 0.2.2 · 2026-12-24
+
+Linux runtime milestone `milestone/sigkill-unreal-headless-2026-12-24`
+
+- Built Unreal Editor 5.9.0 and SIGKILL from source on Linux. Fixed the two input-mode errors found at startup by selecting the Enhanced Input classes. Disabled the unused Android file server to prevent automatic writes to the Linux project's engine configuration.
+- Imported the material and five sound assets. Verified a normal headless launch and the eight-scene smoke test. Compiled the circuit material for Linux Vulkan SM5 and SM6 on the CPU.
+- These checks cover startup, asset loading, scene creation and shader compilation. Rendered gameplay still needs verification.
+
 ## 0.2.1 · 2026-12-24
 
 - Restored the scripted terminal, directory descent, armored copy and rifle forge in the opener. The shot now fires automatically if the player waits. The first run enters the arena and a replay returns to the menu.
