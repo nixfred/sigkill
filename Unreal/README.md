@@ -78,14 +78,24 @@ For a standalone development build, run the following after asset generation. It
 | Esc | Open or leave the session menu |
 | Menu Up or Down, Enter | Select and launch a mission or the free arena |
 | Menu Left or Right | Change engine quality from Low through Cinematic |
+| Menu O, Q | Replay the opener or quit |
+| Enter after a mission | Advance after the closing dialogue or retry after death |
+
+## The opener
+
+Three CPU previews show the camera framing and 3D models with test lighting. These omit the HUD and Unreal post-processing.
+
+| 60 s · Descent | 96 s · The copy | 104 s · First shot ready |
+| --- | --- | --- |
+| ![Folder shaft](../docs/media/unreal/opener-60.png) | ![Mirrored cursor](../docs/media/unreal/opener-96.png) | ![Forged rail rifle](../docs/media/unreal/opener-104.png) |
+
+The first launch uses the invented `user@workstation` account and folder list. The camera drops through the directory stack, the scripted guide connects, and a copy of the player steps out of the pit. Fire when the rifle finishes printing, or wait for the automatic shot. The sequence ends in the free arena within 118 seconds of game time. Press Esc to select the campaign. Replaying the opener from the menu returns to that menu.
 
 ## Surviving Black ICE
 
 Black ICE gives you six seconds to get clear. Its two rings show the remaining seals. Normal fire cannot break them. Stock a second brute charge from a pickup, run exploit, then use brute twice within 4.5 m. Keep outside the 1.65 m contact radius. Wait for the recoil to end before striking again. The first seal repairs after 12 seconds. You can also escape. Cloak breaks on firing and decoy draws nearby enemies toward the landing spot.
 
 In the free arena, Audit Trail can burn a link through a group of child processes, taking 0.42 seconds per link. Only the original kill grants resources. Mission scripts retain control of required enemies. The process IDs are fictional.
-| Menu O, Q | Replay the opener or quit |
-| Enter after a mission | Advance after the closing dialogue or retry after death |
 
 ## CPU regression tests
 

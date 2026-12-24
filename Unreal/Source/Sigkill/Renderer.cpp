@@ -82,6 +82,19 @@ void AGridRunner::RefreshLights()
                                               : sk::Mint;
     for (int i = 0; i < 15; i++)
     {
+        if (Intro > 0)
+        {
+            auto& Light = Lamps[i];
+            const auto Camera = sk::Opening::camera(Intro);
+            double A = i * sk::tau / 5.;
+            Light->SetWorldLocation(
+                WorldPoint(sk::V{-14, 0, Camera.eye.z + 13 * (i / 5 - 1) + 3.} + sk::dir(A) * 12));
+            Light->SetLightColor(Pigments[i % 3 == 0                    ? sk::Ice
+                                          : Intro >= 70 && Intro < 82.6 ? sk::Mint
+                                                                        : sk::Crimson]);
+            Light->SetIntensity(i % 3 == 0 ? 18300.f : 12600.f);
+            continue;
+        }
         const double X = (i / 3 - 2) * 12.;
         const double Y = (i % 3 - 1) * 13.;
         auto& L = Lamps[i];
@@ -94,7 +107,9 @@ void AGridRunner::RefreshLights()
     Lamps[15]->SetLightColor(Pigments[sk::Mint]);
     Lamps[15]->SetIntensity(180.f + float(Run.kick) * 3900.f);
     Lamps[16]->SetLightColor(Pigments[sk::Crimson]);
-    Lamps[16]->SetIntensity(Run.enemies.empty() ? 0.f : 3100.f);
+    Lamps[16]->SetIntensity(Intro > 82.6 && !HasShot ? 1400.f : Run.enemies.empty() ? 0.f : 3100.f);
+    if (Intro > 82.6)
+        Lamps[16]->SetWorldLocation(WorldPoint({-10.8 - 9.4 * std::clamp((Intro - 82.6) / 11., 0., 1.), 0, 2.1}));
     if (!Run.enemies.empty())
         Lamps[16]->SetWorldLocation(WorldPoint(Run.enemies.front().pos + sk::V{0, 0, 1}));
 }
@@ -137,7 +152,10 @@ void AGridRunner::DrawScene(bool Rebuild)
     if (Rebuild)
     {
         sk::Geometry City;
-        City.district(Run);
+        if (Intro > 0)
+            City.shaft();
+        else
+            City.district(Run);
         Submit(City, false);
     }
     sk::Geometry Dynamic;

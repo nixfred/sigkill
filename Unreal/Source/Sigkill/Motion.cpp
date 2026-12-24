@@ -5,10 +5,52 @@ void Geometry::animate(const Session& s, double intro, bool shot)
 {
     const V up{0, 0, 1}, right{0, 1, 0}, forward{1, 0, 0};
     const double t = intro > 0 ? intro : s.clock;
-    if (intro > 70 && !shot)
+    if (intro >= 50 && intro < 68.4)
     {
-        Foe copy{&story()[0].waves[0], {-17, 0, 1.3}, 1, 100, 1.1};
-        daemon(copy, s);
+        const auto camera = Opening::camera(intro);
+        for (int j = 0; j < 65; j++)
+        {
+            V location =
+                camera.eye + dir(j * 2.39996) * (6. + j % 6) + up * (fmod(j * 4.75 + intro * 27., 34.) - 17.);
+            if (location.z > 2)
+                box(location, {.014, .014, .84 + .15 * (j % 8)}, j % 5 ? Jade : Arc);
+        }
+    }
+    if (intro > 70 && intro < 82.6)
+    {
+        const V well{-10, 0, .16};
+        double gain = std::min({intro - 70., 82.6 - intro, 1.});
+        box(well + up * 9, {.115 * gain, .115 * gain, 18}, Arc);
+        for (int j = 0; j < 38; j++)
+        {
+            V radial = dir(tau * j / 38.);
+            double life = fmod((intro - 70) * .62 + j * .13, 1.);
+            V spot = well + radial * (1.3 + .23 * (j % 5)) + up * (life * 17.);
+            box(spot, {.032, .032, gain * (.4 + .08 * (j % 8))}, j % 3 ? Mint : Ice);
+        }
+        for (int j = 0; j < 3; j++)
+            hoop(well, forward, right, .4 + fmod(intro * 6. + j * 5., 15.), gain * .043, Mint, 48);
+    }
+    if (intro > 82.6 && !shot)
+        copy(intro);
+    if (intro >= 94.4 && intro < 99.)
+    {
+        // Pull each row of terminal glyphs off the plane and forge it into the breech.
+        double u = std::clamp((intro - 96.6) / 2.4, 0., 1.);
+        Geometry cells;
+        cells.sign({-21.3, -1.16, 1.66}, 0, Str("KILL -9").substr(0, 1 + size_t((intro - 94.4) * 4.)), .027, Mint);
+        for (size_t j = 1; j < cells.parts.size(); j++)
+        {
+            auto cell = cells.parts[j];
+            double q = std::clamp(u * 1.48 - .48 * double(j) / cells.parts.size(), 0., 1.);
+            if (q >= 1)
+                continue;
+            V target = s.eye() + forward * .38 + right * .245 - up * .13;
+            cell.p = cell.p * (1 - q) + target * q + dir(j * 2.4, j * 1.8) * (.32 * sin(tau * .5 * q));
+            cell.size = cell.size * (1 - .85 * q);
+            cell.roll = q * tau;
+            parts.push_back(cell);
+        }
     }
     if (!intro)
     {
@@ -342,8 +384,9 @@ void Geometry::animate(const Session& s, double intro, bool shot)
         }
     }
     // First person receiver. A common chassis carries different barrels, contacts and charge indicators.
-    if ((intro > 0 && intro < 95) || shot || s.dead)
+    if ((intro > 0 && intro < 97.8) || (shot && intro > 108.5) || s.dead)
         return;
+    const auto gunStart = parts.size();
     int w = intro ? 2 : s.weapon;
     double a = s.yaw, b = s.pitch + s.kick * .038;
     V f = dir(a, b), y = dir(a + tau * .25), z = dir(a, b + tau * .25);
@@ -827,6 +870,27 @@ void Geometry::animate(const Session& s, double intro, bool shot)
         const double flashSpin = phase * 31.0;
         part(muzzleX, 0, .002, {.15, .086, .086}, Arc, flashSpin);
         part(muzzleX + .04, 0, .002, {.09, .054, .054}, lamp, -flashSpin * .7);
+    }
+    if (intro > 0 && intro < 101.8)
+    {
+        double sweep = -.38 + 1.4 * std::clamp((intro - 97.8) / 4., 0., 1.);
+        size_t next = gunStart;
+        for (size_t i = gunStart; i < parts.size(); i++)
+        {
+            Piece piece = parts[i];
+            double depth = sweep - (piece.p - p).dot(f);
+            if (depth <= 0)
+                continue;
+            if (depth < .09)
+            {
+                piece.size = piece.size * std::max(.05, depth / .09);
+                piece.skin = depth < .045 ? Arc : Mint;
+            }
+            parts[next++] = piece;
+        }
+        parts.resize(next);
+        ring(sweep, 0, 0, .11, .009, Arc, 6, t * 3);
+        ring(sweep + .016, 0, 0, .128, .006, Mint, 6, -t * 2);
     }
 }
 }

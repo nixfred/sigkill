@@ -1,5 +1,10 @@
 # Unreal port changelog
 
+## 0.2.1 · 2026-12-24
+
+- Restored the scripted terminal, directory descent, armored copy and rifle forge in the opener. The shot now fires automatically if the player waits. The first run enters the arena and a replay returns to the menu.
+- Added CPU coverage of the camera and geometry at 60 Hz across all 118 seconds.
+
 ## 0.2.0 · 2026-12-24
 
 - Black ICE now builds up over six seconds, darkens the district, and displays two breakable seals. Replenish individual ICEbreakers from pickups.

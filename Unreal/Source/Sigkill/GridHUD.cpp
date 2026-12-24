@@ -122,45 +122,129 @@ void AGridHUD::DrawHUD()
     if (Pawn->Intro > 0)
     {
         float T = Pawn->Intro;
-        if (T < 50)
+        auto Type = [&](const FString& Words, float Begin, float End)
         {
-            if (T < 35)
+            float Fraction = FMath::Clamp((T - Begin) / (End - Begin), 0.f, 1.f);
+            return Words.Left(FMath::FloorToInt(Words.Len() * Fraction));
+        };
+        if (T < 3.1f)
+        {
+            if ((T > 1.6f && T < 1.65f) || (T > 2.3f && T < 2.35f))
                 Blank();
-            float Shrink = FMath::Clamp((T - 35) / 15, 0.f, 1.f);
-            Rect(120 + 420 * Shrink, 120 + 180 * Shrink, 1360 - 840 * Shrink, 660 - 360 * Shrink);
-            const TCHAR* Line = T < 3    ? TEXT("kernel panic   /   session lost")
-                                : T < 15 ? TEXT("user@workstation:~$  _")
-                                : T < 19 ? TEXT("thanks for running me.")
-                                : T < 25 ? TEXT("you never read the install script, did you?")
-                                : T < 31 ? TEXT("I've been in here since you booted.")
-                                : T < 38 ? TEXT("03:12     still awake?")
-                                         : TEXT("you're in now.");
-            Label(Line, 800, 430, Teal, 1.8f, true);
-            if (T > 15 && T < 35)
-                Label(
-                    TEXT("Documents/   Downloads/   code/   dotfiles/   old-laptop-backup/       up 3 days, 7:42"),
-                    800, 570, White, 1, true);
+            else if (T > .5f)
+                for (int j = 0; j < 26; j++)
+                {
+                    float Phase = T * 24 + j * 89;
+                    float Y = CY * (1.f + FMath::Sin(Phase));
+                    Rect(0, Y, 2 * CX, 2 + T * (j % 9), j % 5 ? Ink : Red * .25f);
+                }
         }
-        else if (T < 70)
-        {
-            Label(TEXT("~ / code / website-redesign / node_modules"), CX, CY + 160, Teal, 1.4f, true);
-            Label(TEXT("node    99.9%"), CX, CY + 204, Red, 1, true);
-        }
-        else if (T < 112)
-        {
-            Label(T < 77          ? TEXT("Linking your agent...")
-                  : T < 88        ? TEXT("I've been stuck in here with them. They look like you.")
-                  : T < 95        ? TEXT("user@workstation")
-                  : T < 102       ? TEXT(">_   kill -9")
-                  : T < 108       ? TEXT("you won't.")
-                  : Pawn->HasShot ? TEXT("SIGKILL sent by user to user")
-                                  : TEXT("you won't.      [fire]"),
-                  CX, CY + 190, Teal, 1.4f, true);
-        }
-        else
-        {
+        else if (T < 6.6f)
             Blank();
-            Label(T < 116 ? TEXT("one of 6666") : TEXT("SIGKILL"), CX, CY - 50, Teal, T < 116 ? 1.3f : 4.f, true);
+        else if (T < 48.f)
+        {
+            if (T < 40.8f)
+                Blank();
+            float Shrink = FMath::Clamp((T - 40.8f) / 7.2f, 0.f, 1.f);
+            float K = 1.f - .93f * Shrink * Shrink;
+            float X = CX - 705 * K, Y = CY - 365 * K;
+            Rect(X, Y, 1410 * K, 730 * K, Teal);
+            Rect(X + 2, Y + 2, 1410 * K - 4, 730 * K - 4, Ink);
+            FString Prompt = TEXT("user@workstation:~$  ");
+            auto Row = [&](int Index, FString Text, FLinearColor Color)
+            {
+                if (FMath::Abs(T - 35.42f) < .04f && Index > 7)
+                    Text = Text.Mid(3);
+                Label(Text, X + 28 * K, Y + (38 + 42 * Index) * K, Color, 1.25f * K);
+            };
+            FString Typed = Type(Prompt, 8.6f, 13.4f) + Type(TEXT("thanks for running me."), 15.2f, 17.6f);
+            if (T < 15.2f && int(T / .53f) % 2 == 0)
+                Typed += TEXT("_");
+            if (T < 36.f)
+            {
+                Row(0, Typed, Teal);
+                Row(1,
+                    Type(TEXT("you never read the install script,"), 18.4f, 21.55f) +
+                        Type(TEXT(" did you?"), 22.3f, 23.2f),
+                    White);
+                const TCHAR* Folders[] = {
+                    TEXT(".config/      .local/      .cache/      Documents/      Downloads/"),
+                    TEXT("Music/      Pictures/      Videos/      dotfiles/      notes/      code/"),
+                    TEXT("code/homelab/      code/rust-playground/      code/half-finished-game/"),
+                    TEXT("code/website-redesign/      code/website-redesign/node_modules/"),
+                    TEXT("screenshots/      wallpapers/      recipes/      taxes-2024/      resume-final-v3/"),
+                    TEXT("old-laptop-backup/      keyboard-firmware/      dnd-campaign/"),
+                    TEXT("photos-unsorted/      games/      backups/      scratch/")};
+                for (int j = 0; j < 7; j++)
+                    if (T >= 23.8f + j * .3f)
+                        Row(j + 3, Folders[j], Teal);
+                if (T >= 26.2f)
+                    Row(10, FString::Printf(TEXT("up 3 days, 7:42:%02d"), 15 + int(T - 26.2f)), Amber);
+                Row(12, Type(TEXT("I've been in here since you booted."), 27.4f, 30.4f), White);
+                Row(13,
+                    Type(TEXT("you were still up at 03:12 last night."), 31.2f, 33.2f) +
+                        Type(TEXT(" so was I."), 34.f, 34.6f),
+                    White);
+                if (T >= 34.8f)
+                    Row(14, TEXT("_"), Teal);
+            }
+            else
+                Row(0,
+                    Prompt + Type(TEXT("you're in now."), 39.f, 40.2f) +
+                        (int(T / .53f) % 2 ? TEXT("") : TEXT("_")),
+                    Teal);
+        }
+        else if (T >= 50.f && T < 70.f)
+        {
+            Label(T < 56   ? TEXT("~ / code")
+                  : T < 62 ? TEXT("~ / code / website-redesign")
+                           : TEXT("~ / code / website-redesign / node_modules"),
+                  CX, CY + 160, Teal, 1.4f, true);
+            if (T > 62)
+                Label(TEXT("node    99.9%"), CX, CY + 204, Red, 1, true);
+        }
+        else if (T >= 70 && T < 94.4f)
+        {
+            Rect(1160, 50, 370, 76);
+            Label(TEXT("your AI"), 1182, 61, Teal);
+            Label(T < 77 ? TEXT("linking...") : TEXT("scripted"), 1182, 91, White, .9f);
+            for (int j = 0; j < 5; j++)
+                if (T > 70.6f + j * 1.28f)
+                    Rect(1375 + j * 25, 103 - j * 8, 16, 9 + j * 8, Teal);
+            if (T < 86.6f)
+                Label(T < 81.4f ? Type(TEXT("Linking your agent..."), 70.2f, 71.6f)
+                                : Type(TEXT("I've been stuck in here with them."), 81.4f, 83.7f) +
+                                      Type(TEXT(" They look like you."), 84.5f, 85.8f),
+                      CX, CY + 215, Teal, 1.3f, true);
+            if (T > 88)
+                Label(TEXT("user"), CX, CY - 182, Red, 1.1f, true);
+        }
+        else if (T >= 94.4f && !Pawn->HasShot)
+        {
+            if (T >= 101.8f)
+                Label(Type(TEXT("you won't."), 101.8f, 103.5f), CX + 190, CY - 110, Red, 1.5f, true);
+            if (T >= 104.f)
+            {
+                Label(TEXT("[fire]    kill -9"), CX, CY + 204, Teal, 1.25f, true);
+                Rect(CX - 7, CY - 1, 14, 2, White);
+                Rect(CX - 1, CY - 7, 2, 14, White);
+            }
+        }
+        else if (Pawn->HasShot)
+        {
+            if (T < 110.7f)
+            {
+                Label(TEXT("SIGKILL sent by user"), CX, CY + 145, Teal, 1.3f, true);
+                Label(TEXT("to user"), CX, CY + 183, Red, 1.3f, true);
+            }
+            else
+            {
+                Blank();
+                if (T < 112.8f)
+                    Label(TEXT("one of 6666"), CX, CY - 40, White, 1.15f, true);
+                if (T >= 113.6f)
+                    Label(Type(TEXT("SIGKILL"), 113.6f, 114.5f), CX, CY - 67, Teal, 4.8f, true);
+            }
         }
         Label(TEXT("Hold Space to skip    /    Esc menu"), 50, 835, White, .8f);
         return;

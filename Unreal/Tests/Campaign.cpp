@@ -40,6 +40,50 @@ static void checkArsenal()
     assert(shapes.size() == 13);
 }
 
+static void checkOpening()
+{
+    auto valid = [](const Geometry& g)
+    {
+        for (const Piece& p : g.parts)
+        {
+            assert(p.size.x > 0 && p.size.y > 0 && p.size.z > 0 && p.skin < Count);
+            assert(std::isfinite(p.p.len() + p.size.len() + p.pitch + p.yaw + p.roll));
+        }
+    };
+    Geometry city;
+    city.shaft();
+    assert(city.parts.size() > 5000);
+    valid(city);
+    Session s;
+    s.begin(0);
+    assert(!Opening::fire(103.99, true) && Opening::fire(104, true));
+    assert(!Opening::fire(107.19, false) && Opening::fire(107.2, false));
+    assert((Opening::camera(70).eye - s.eye()).len() < .001);
+    V previous = Opening::camera(0).eye;
+    for (int frame = 1; frame <= Opening::End * 60; frame++)
+    {
+        double time = frame / 60.;
+        auto cam = Opening::camera(time);
+        assert(std::isfinite(cam.eye.len() + cam.pitch + cam.yaw));
+        assert((cam.eye - previous).len() < .6 && cam.eye.z > 1.4);
+        previous = cam.eye;
+        Geometry animation;
+        animation.animate(s, time, Opening::fire(time, false));
+        valid(animation);
+        if (time == 93.6)
+        {
+            assert(animation.parts.size() > 100);
+            assert(std::any_of(animation.parts.begin(), animation.parts.end(), [](auto& part)
+                               { return part.skin == Crimson && (part.p - V{-19.6, 0, 1.65}).len() < .01; }));
+        }
+        if (time == 104)
+            assert(animation.parts.size() > 200);
+        if (time == 111)
+            assert(animation.parts.empty());
+    }
+    std::cout << "Opener: complete camera and geometry run at 60 Hz\n";
+}
+
 static void checkIce()
 {
     Session s;
@@ -168,6 +212,7 @@ static void checkAudit()
 int main()
 {
     checkArsenal();
+    checkOpening();
     checkIce();
     checkAudit();
     assert(story().size() == 7 && arsenal().size() == 13 && credits().size() == 20);

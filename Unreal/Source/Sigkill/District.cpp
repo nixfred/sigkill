@@ -11,6 +11,299 @@ void Geometry::hoop(V p, V a, V b, double r, double width, Skin skin, int n, dou
         strut(at(spin + j * tau / n), at(spin + (j + 1) * tau / n), width, skin);
 }
 
+Opening Opening::camera(double seconds)
+{
+    const double retreat = std::clamp((seconds - 40.8) / 9.2, 0., 1.);
+    double d = std::clamp((seconds - 50) / 18.4, 0., 1.);
+    // Accelerate down the middle of the stack, brake into a short landing bounce.
+    double z = 308 * (1 - d * d * (3 - 2 * d));
+    double bank = sin(tau * .5 * d), yaw = tau * d * d * (3 - 2 * d);
+    double landed = std::max(seconds - 68.4, 0.);
+    return {{-24. + 16. * (1. - retreat * retreat * (3 - 2 * retreat)) + 10 * bank, 3. * sin(yaw) * bank,
+             1.65 + z - .16 * sin(landed * 14) * exp(-landed * 6)},
+            yaw,
+            -.97 * bank};
+}
+
+void Geometry::copy(double t)
+{
+    if (t <= 82.6 || t >= Opening::FireBy)
+        return;
+
+    constexpr double xStart = -10.0, xEnd = -19.4, stepDist = (xStart - xEnd) / 11.0, stanceY = 0.24;
+    const double build = std::clamp(t - 82.6, 0.0, 1.0);
+    const double revealZ = -0.12 + build * 3.12;
+    const double walkU = std::clamp((t - 83.6) / 10.0, 0.0, 1.0);
+    const double walking = std::clamp(std::min(walkU, 1. - walkU) * 16., 0., 1.);
+    const double idleT = std::max(0.0, t - 93.6);
+    const double idle = std::clamp(idleT / 0.6, 0.0, 1.0);
+    const double breath = std::sin(idleT * 1.9) * idle;
+    const bool flicker = idle > 0.2 && (std::sin(t * 37.0) * std::sin(t * 61.0 + 1.3) > 0.72);
+    const Skin seamSkin = flicker ? Rose : Crimson;
+    const Skin rimSkin = flicker ? Ice : Mint;
+
+    auto scaleAt = [&](double z)
+    {
+        double g = std::clamp((revealZ - z) / 0.32, 0.0, 1.0);
+        return g * g * (3.0 - 2.0 * g);
+    };
+    auto emitBox = [&](V p, V sz, Skin skn, double yaw = 0.0, double pitch = 0.0)
+    {
+        double g = scaleAt(p.z);
+        if (g > 0.02)
+            box(p, sz * g, skn, yaw, pitch);
+    };
+    auto emitStrut = [&](V a, V b, double w, Skin skn)
+    {
+        double g = scaleAt((a.z + b.z) * 0.5);
+        if (g > 0.02)
+            strut(a, b, w * g, skn);
+    };
+
+    const double glyphGrow = std::clamp((t - 82.6) / 0.6, 0.0, 1.0);
+    const double glyphSpin = (t - 82.6) * 0.18;
+    hoop({xStart, 0.0, 0.006}, X, Y, 1.15 * glyphGrow, 0.045, Crimson, 6, glyphSpin);
+    hoop({xStart, 0.0, 0.006}, X, Y, 0.72 * glyphGrow, 0.03, Rose, 6, -glyphSpin);
+    for (int k = 0; k < 2; ++k)
+    {
+        double rw = std::fmod(std::max(0.0, t - 82.6) * 0.45 + k * 0.5, 1.0);
+        if (t < 87.6)
+            hoop({xStart, 0.0, 0.004}, X, Y, 0.9 + rw * 1.4, 0.022 * (1.0 - rw), Crimson, 6, glyphSpin * 0.5);
+    }
+
+    const double stepPos = walkU * 12.0;
+    const int stepIdx = std::min(11, static_cast<int>(std::floor(stepPos)));
+    const double frac = (walkU >= 1.0) ? 1.0 : (stepPos - stepIdx);
+    const double smooth = frac * frac * (3.0 - 2.0 * frac);
+    double footX[2] = {xStart, xStart};
+    double footZ[2] = {0.0, 0.0};
+    if (walkU >= 1.0)
+    {
+        footX[0] = xEnd;
+        footX[1] = xEnd;
+    }
+    else if (walkU > 0.0)
+    {
+        const int swing = stepIdx & 1;
+        const int plant = 1 - swing;
+        const double fromX = xStart - std::max(0, stepIdx - 1) * stepDist;
+        const double toX = xStart - std::min(11, stepIdx + 1) * stepDist;
+        footX[plant] = xStart - stepIdx * stepDist;
+        footX[swing] = fromX + (toX - fromX) * smooth;
+        footZ[swing] = 0.16 * std::sin(0.5 * tau * frac);
+    }
+
+    for (int k = 0; k < 12; ++k)
+    {
+        const double tLand = 83.6 + (k + 1) * (10.0 / 12.0);
+        if (t >= tLand)
+        {
+            const double age = t - tLand;
+            const double lx = xStart - std::min(11, k + 1) * stepDist;
+            const double ly = ((k & 1) == 0 ? 1.0 : -1.0) * stanceY;
+            hoop({lx, ly, 0.005}, X, Y, 0.24 + std::min(0.06, age * 0.15), age < 0.5 ? 0.032 : 0.02,
+                 age < 0.35 ? Rose : Crimson, 6, 0.5236);
+        }
+    }
+
+    const double bodyX = 0.5 * (footX[0] + footX[1]);
+    const double stepBob = walking * (-0.035 * std::abs(std::sin(0.5 * tau * frac)));
+    const double swayY = walking * 0.03 * std::sin(0.5 * tau * stepPos);
+    const double hipZ = 1.24 + stepBob;
+    const double leanX = -0.07 * walking;
+    const V pelvis{bodyX, swayY, hipZ};
+    const V chest{bodyX + leanX, swayY * 0.6, 1.65};
+
+    for (int side = 0; side < 2; ++side)
+    {
+        const double s = (side == 0) ? 1.0 : -1.0;
+        const V hip{pelvis.x, pelvis.y + s * 0.20, pelvis.z};
+        const V ankle{footX[side], s * stanceY, footZ[side] + 0.09};
+        const V delta = ankle - hip;
+        const double L1 = 0.66, L2 = 0.64;
+        const double dist = std::clamp(delta.len(), 0.25, L1 + L2 - 0.015);
+        const V uDir = delta.unit();
+        const double a = (L1 * L1 - L2 * L2 + dist * dist) / (2.0 * dist);
+        const double h = std::sqrt(std::max(0.0, L1 * L1 - a * a));
+        const V fwd{-1.0, 0.0, 0.0};
+        const V bend = (fwd - uDir * fwd.dot(uDir)).unit();
+        const V knee = hip + uDir * a + bend * h;
+
+        emitBox(hip, {0.14, 0.13, 0.12}, seamSkin);
+        emitStrut(hip, knee, 0.17, Obsidian);
+        emitStrut(hip + V{-0.04, s * 0.05, 0.0}, knee + V{-0.04, s * 0.04, 0.0}, 0.03, rimSkin);
+        emitBox(knee, {0.13, 0.12, 0.11}, seamSkin);
+        emitBox(knee + V{-0.06, 0.0, 0.02}, {0.06, 0.11, 0.14}, Obsidian);
+        emitStrut(knee, ankle, 0.14, Obsidian);
+        emitStrut(knee, knee + (ankle - knee) * .61, .19, Night);
+        emitStrut(knee + V{-.1, 0, 0}, knee + (ankle - knee) * .5 + V{-.1, 0, 0}, .028, seamSkin);
+        emitStrut(knee + V{-0.05, 0.0, -0.04}, ankle + V{-0.05, 0.0, 0.05}, 0.032, rimSkin);
+        emitBox(ankle, {0.11, 0.10, 0.07}, seamSkin);
+        const double fz = footZ[side];
+        emitBox({footX[side] - 0.04, s * stanceY, fz + 0.042}, {0.32, 0.14, 0.084}, Obsidian);
+        emitBox({footX[side] - 0.14, s * stanceY, fz + 0.052}, {0.12, 0.13, 0.06}, rimSkin);
+    }
+
+    emitBox(pelvis, {0.26, 0.46, 0.18}, Obsidian);
+    emitBox(pelvis + V{-0.03, 0.0, -0.08}, {0.20, 0.48, 0.028}, rimSkin);
+    emitBox({bodyX + leanX * 0.4, swayY * 0.8, hipZ + 0.16}, {0.22, 0.34, 0.14}, Night);
+    emitBox({bodyX + leanX * 0.4, swayY * 0.8, hipZ + 0.16}, {0.24, 0.36, 0.045}, seamSkin);
+    emitBox({chest.x, chest.y, 1.54 + breath * 0.01}, {0.32, 0.56, 0.24}, Obsidian);
+    emitBox({chest.x - 0.01, chest.y, 1.76 + breath * 0.018}, {0.36, 0.72, 0.28}, Obsidian);
+    emitBox({chest.x - 0.16, chest.y, 1.76 + breath * 0.018}, {0.06, 0.64, 0.24}, Obsidian);
+    for (int side = 0; side < 2; ++side)
+    {
+        const double s = (side == 0) ? 1.0 : -1.0;
+        emitStrut({chest.x - 0.16, chest.y + s * 0.32, 1.56}, {chest.x - 0.18, chest.y + s * 0.36, 1.88}, 0.028,
+                  rimSkin);
+        for (int j = 0; j < 4; j++)
+        {
+            V a = chest + V{-.23, .14 * s, -.14 + j * .081};
+            V b = a + V{.005, (.118 + .018 * j) * s, .086};
+            emitStrut(a, b, .068, Night);
+            emitStrut(a + V{-.036, 0, 0}, b + V{-.036, 0, 0}, .012, j == 3 ? seamSkin : Chrome);
+        }
+    }
+
+    const double heartPulse = 1.0 + 0.14 * (walking > 0.5 ? std::sin(tau * stepPos) : std::sin(idleT * 2.4));
+    const V heartPos{chest.x - 0.20, chest.y, 1.65};
+    emitBox(heartPos, {0.07, 0.12 * heartPulse, 0.12 * heartPulse}, Crimson);
+    emitBox(heartPos + V{-0.02, 0.0, 0.0}, {0.05, 0.07 * heartPulse, 0.07 * heartPulse}, Rose);
+    if (scaleAt(heartPos.z) > 0.02)
+        hoop(heartPos + V{-0.03, 0.0, 0.0}, Y, Z, 0.105 * heartPulse * scaleAt(heartPos.z), 0.022, seamSkin, 6,
+             0.5236);
+
+    for (int sp = 0; sp < 3; ++sp)
+    {
+        const double sz = 1.86 - sp * 0.16 + breath * 0.012;
+        const double sl = 0.26 - sp * 0.04;
+        const V base{chest.x + 0.16, chest.y, sz};
+        const V tip = base + V{sl * 0.78, 0.0, sl * (0.62 - sp * 0.14)};
+        emitStrut(base, tip, 0.055, Obsidian);
+        emitStrut(base + V{0.02, 0.0, -0.02}, tip + V{-0.03, 0.0, 0.0}, 0.02, seamSkin);
+    }
+
+    const V neckBase{chest.x, chest.y, 1.91 + breath * 0.018};
+    const V neckTop{chest.x - 0.02, chest.y, 2.02 + breath * 0.02};
+    emitStrut(neckBase, neckTop, 0.13, Night);
+    emitBox((neckBase + neckTop) * 0.5, {0.15, 0.15, 0.045}, seamSkin);
+
+    for (int side = 0; side < 2; ++side)
+    {
+        const double s = (side == 0) ? 1.0 : -1.0;
+        const double armSwing = -(footX[side] - bodyX) * 0.58 * walking;
+        const V sh{chest.x, chest.y + s * (0.46 + breath * 0.012), 1.89 + breath * 0.02};
+        const V elb = sh + V{armSwing * 0.55 + 0.04, s * 0.09, -0.46};
+        const V wr = elb + V{armSwing * 0.75 - 0.18 - idle * 0.04, s * -0.03, -0.44};
+
+        emitBox(sh, {0.16, 0.14, 0.14}, seamSkin);
+        emitBox(sh + V{0.0, s * 0.07, 0.07}, {0.32, 0.26, 0.12}, Obsidian, 0.0, s * -0.12);
+        emitBox(sh + V{0.0, s * 0.13, 0.11}, {0.28, 0.22, 0.04}, rimSkin, 0.0, s * -0.15);
+        emitStrut(sh, elb, 0.13, Obsidian);
+        emitStrut(sh, sh + (elb - sh) * .54, .196, Night);
+        emitStrut(elb, elb + (wr - elb) * .65, .165, Obsidian);
+        emitBox(wr + V{-.04, 0, -.07}, {.13, .12, .16}, Night);
+        emitBox(elb, {0.11, 0.11, 0.10}, seamSkin);
+        emitStrut(elb, wr, 0.11, Obsidian);
+        emitStrut(elb + V{0.0, s * 0.045, 0.0}, wr + V{0.0, s * 0.04, 0.0}, 0.024, rimSkin);
+        emitBox(wr, {0.09, 0.09, 0.06}, seamSkin);
+        for (int cl = -1; cl <= 1; ++cl)
+            emitStrut(wr, wr + V{-0.09 + cl * 0.02, s * (-0.02 + cl * 0.055), -0.25}, 0.028, Obsidian);
+    }
+
+    const V headC{chest.x - 0.04, chest.y, 2.22 + breath * 0.02};
+    const double tilt = (0.18 * std::sin(idleT * 0.55) + 0.06 * std::sin(idleT * 1.4)) * idle;
+    const V rAx{0.0, std::cos(tilt), std::sin(tilt)};
+    const V uAx{0.0, -std::sin(tilt), std::cos(tilt)};
+    const double faceR = 0.28;
+    const double headScale = scaleAt(headC.z);
+    if (headScale > 0.02)
+    {
+        auto facePt = [&](double u, double v, double dx)
+        { return headC + V{dx, 0.0, 0.0} + rAx * (u * headScale) + uAx * (v * headScale); };
+        for (int row = -1; row <= 1; ++row)
+        {
+            const double v = row * 0.12;
+            const double hw = faceR * (row == 0 ? 0.84 : 0.62);
+            strut(facePt(-hw, v, 0.01), facePt(hw, v, 0.01), 0.125 * headScale, Night);
+        }
+        hoop(headC, rAx, uAx, faceR * headScale, 0.055 * headScale, Obsidian, 6, 0.5236);
+        hoop(headC + V{-0.01, 0.0, 0.0}, rAx, uAx, (faceR + 0.025) * headScale, 0.022 * headScale, rimSkin, 6,
+             0.5236);
+
+        const double gOff = flicker ? 0.014 : 0.0;
+        const bool cursorOn = std::fmod(t * 1.1, 1.0) < 0.58 && !flicker;
+        const double fg = -0.082;
+        if (cursorOn)
+            strut(facePt(-0.16, -0.095, fg), facePt(-0.045, -0.095, fg), 0.036 * headScale, Rose);
+        strut(facePt(0.145, 0.095 + gOff, fg), facePt(0.025, gOff, fg), 0.036 * headScale, seamSkin);
+        strut(facePt(0.025, gOff, fg), facePt(0.145, -0.095 + gOff, fg), 0.036 * headScale, seamSkin);
+
+        const double crownSpin = 0.22 * (t - 82.6) + 0.5236;
+        const double crownR = 0.48 * headScale;
+        for (int j = 0; j < 6; ++j)
+        {
+            const double a0 = crownSpin + j * (tau / 6.0);
+            const double a1 = crownSpin + (j + 1) * (tau / 6.0);
+            const V p0 = headC + V{0.12, 0.0, 0.0} + rAx * (crownR * std::cos(a0)) + uAx * (crownR * std::sin(a0));
+            const V p1 = headC + V{0.12, 0.0, 0.0} + rAx * (crownR * std::cos(a1)) + uAx * (crownR * std::sin(a1));
+            strut(p0 + (p1 - p0) * 0.22, p1, 0.032 * headScale, seamSkin);
+        }
+    }
+}
+
+void Geometry::shaft()
+{
+    // Only the invented folders from demo_opener_data.gd belong in this scene.
+    constexpr const char* paths[] = {
+        "DOCUMENTS", "DOWNLOADS",       "PICTURES",           "DOTFILES",         "NOTES",       "CODE",
+        "HOMELAB",   "RUST-PLAYGROUND", "HALF-FINISHED-GAME", "WEBSITE-REDESIGN", "NODE_MODULES"};
+    constexpr int entries[] = {23, 147, 186, 17, 54, 4, 12, 9, 31, 18, 200};
+    const V origin{-14, 0, 0};
+    for (int tier = 0; tier < 11; tier++)
+    {
+        const V center = origin + Z * (299 - tier * 28.);
+        double r = 20. + (10 - tier) * .52;
+        Skin light = tier == 10 ? Crimson : Mint;
+        hoop(center - Z * 13, X, Y, r, .62, Chrome, 48);
+        hoop(center - Z * 12.52, X, Y, r - .15, .086, light, 48);
+        for (int bay = 0; bay < 24; bay++)
+        {
+            double angle = tau * bay / 24.;
+            V radial = dir(angle), side = dir(angle + tau / 4);
+            V rack = center + radial * (r + 1.);
+            box(rack, {2., r * .255, 27.8}, Night, angle);
+            box(rack - radial * 1.16, {.34, r * .231, 24}, Obsidian, angle);
+            box(rack - radial * 1.26 + side * 2.1, {.37, .11, 27.8}, Chrome, angle);
+            int panels = 3 + entries[tier] / 30;
+            for (int row = 0; row < panels; row++)
+            {
+                V panel = rack - radial * 1.44 + Z * (row * 2.3 - 9.6);
+                box(panel, {.32, 3.9, 1.85}, Tile, angle);
+                box(panel - radial * .18 - side * 1.5, {.06, .36, .12}, (row + bay) % 5 ? light : Arc, angle);
+                box(panel - radial * .17 + side * .36, {.06, 2.54, .12}, Night, angle);
+            }
+        }
+        double a = tau * (tier + .25) / 11.;
+        sign(center + dir(a) * (r - 2.5), a, paths[tier], .235, light);
+        sign(center - dir(a) * (r - 2.5), a + tau, paths[tier], .235, light);
+    }
+    sign({7., 0, 310}, 0, "USER@WORKSTATION", .17, Mint);
+    for (int j = 0; j < 80; j++)
+    {
+        V ray = dir(j * tau / 80);
+        box(origin + ray * 21 + Z * 6, {4., 1.6, 26.}, Night, j * tau / 80);
+        if (ray.x < .84)
+            box(origin + ray * 18.95 + Z * 6, {.15, .17, 23.}, j % 5 ? Crimson : Mint, j * tau / 80);
+    }
+    box(origin - Z * .22, {46., 46., .4}, Tile);
+    for (int j = 0; j < 18; j++)
+        hoop(origin + Z * .016, X, Y, 2.3 + .96 * j, j % 3 ? .045 : .1, j % 3 ? Chrome : Mint, 64);
+    for (int j = 0; j < 6; j++)
+        hoop(V{-10, 0, .05}, X, Y, 2. + .26 * j, .08, j % 2 ? Night : Crimson, 6);
+    sign({-.5, -10, 7.3}, -.58, "NODE_MODULES", .16, Crimson);
+}
+
 void Geometry::district(const Session& s)
 {
     const auto& city = s.mission().city;

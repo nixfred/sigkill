@@ -24,6 +24,17 @@ struct Piece
     Skin skin;
     double yaw = 0, pitch = 0, roll = 0;
 };
+struct Opening
+{
+    static constexpr double FireFrom = 104, FireBy = 107.2, End = 118;
+    V eye;
+    double yaw, pitch;
+    static Opening camera(double seconds);
+    static bool fire(double seconds, bool pressed)
+    {
+        return seconds >= FireBy || (seconds >= FireFrom && pressed);
+    }
+};
 struct Geometry
 {
     List<Piece> parts;
@@ -38,6 +49,8 @@ struct Geometry
     }
     void hoop(V p, V a, V b, double r, double width, Skin skin, int n = 32, double spin = 0);
     void district(const Session& s);
+    void shaft();
+    void copy(double t);
     void sign(V p, double yaw, const Str& text, double pixel, Skin color);
     void animate(const Session& s, double intro, bool shot);
     void daemon(const Foe& e, const Session& s);

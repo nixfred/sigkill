@@ -1,4 +1,5 @@
 #include "Grid.h"
+#include "District.h"
 #include "Camera/CameraComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Misc/CommandLine.h"
@@ -95,7 +96,10 @@ void AGridRunner::BeginPlay()
     if (HasSave)
         InMenu = true;
     else
+    {
         Intro = .01f;
+        DrawScene(true);
+    }
 }
 
 void AGridRunner::PlayCue(GridAudio::Cue Cue)
@@ -113,6 +117,8 @@ void AGridRunner::StartRun(int32 Index, bool Arena)
     HasShot = false;
     Skip = 0;
     Run.begin(Index, Arena);
+    Eye->SetWorldLocationAndRotation(FVector(-2400, 0, 165), FRotator::ZeroRotator);
+    Eye->SetFieldOfView(94);
     DrawScene(true);
 }
 void AGridRunner::Tick(float DeltaSeconds)
@@ -153,7 +159,9 @@ void AGridRunner::Tick(float DeltaSeconds)
         if (Press(EKeys::O))
         {
             StartRun(0);
+            Run.events.insert("opener:replay");
             Intro = .01f;
+            DrawScene(true);
         }
         if (Press(EKeys::Q))
             UKismetSystemLibrary::QuitGame(this, PC, EQuitPreference::Quit, false);
@@ -173,28 +181,29 @@ void AGridRunner::Tick(float DeltaSeconds)
     {
         Skip = Hold(EKeys::SpaceBar) ? Skip + Dt : 0;
         Intro += Dt;
-        if (Intro >= 108 && !HasShot)
+        if (!HasShot && sk::Opening::fire(Intro, Fire))
         {
-            Intro = 108;
-            if (Fire)
-            {
-                HasShot = true;
-                PlayCue(GridAudio::Rail);
-                Run.addFx({-17, 0, 1.5}, {-17, 0, 1.5}, "derezz", 1);
-            }
+            Intro = float(sk::Opening::FireBy);
+            HasShot = true;
+            PlayCue(GridAudio::Rail);
+            const sk::V Heart{-19.4, 0, 1.65};
+            Run.addFx({-22.77, .245, 1.52}, Heart, "rail", .48);
+            Run.addFx(Heart, Heart, "derezz", 1.25);
         }
-        if (Skip >= 1 || Intro >= 120)
+        if (Skip >= 1 || Intro >= sk::Opening::End)
         {
-            StartRun(0);
+            const bool Replay = Run.events.count("opener:replay") > 0;
+            StartRun(0, !Replay);
+            InMenu = Replay;
             return;
         }
         Run.age = Intro;
         for (auto& Fx : Run.effects)
             Fx.left -= Dt;
         std::erase_if(Run.effects, [](auto& Fx) { return Fx.left <= 0; });
-        const double Fall = FMath::Clamp((70. - Intro) / 20., 0., 1.);
-        Eye->SetWorldLocationAndRotation(FVector(-2400, 0, 165 + Fall * Fall * 8000),
-                                         FRotator(-60 * FMath::Sin(Fall * PI), 0, 0));
+        const auto Frame = sk::Opening::camera(Intro);
+        Eye->SetWorldLocationAndRotation(FVector(Frame.eye.x, Frame.eye.y, Frame.eye.z) * 100.,
+                                         FRotator(Frame.pitch * 360 / sk::tau, Frame.yaw * 360 / sk::tau, 0));
         DrawScene(false);
         return;
     }
