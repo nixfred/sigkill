@@ -1,5 +1,12 @@
 # Unreal port changelog
 
+## 0.2.6 · 2026-12-25
+
+- Preview a graphics preset for 12 seconds before saving it. Enter keeps it, Esc cancels, and closing the game during preview preserves the last saved preset.
+- Added a live VRAM meter and a one-time `-SigkillSafe` launch option to reset graphics to Medium while keeping progress and mouse preferences.
+- The game remembers finishing or skipping the opener. O still replays it. Opening the menu in free arena now highlights the arena.
+- Verified the automatic Epic to High rollback in a windowed Vulkan session. Epic logged one virtual shadow map queue warning.
+
 ## 0.2.5 · 2026-12-24
 
 - Added saved mouse sensitivity and Invert Y to the Esc menu, alongside the active graphics adapter.

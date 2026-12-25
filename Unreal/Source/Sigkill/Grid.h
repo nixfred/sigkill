@@ -42,9 +42,12 @@ class AGridRunner : public APawn
   public:
     AGridRunner();
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void Tick(float DeltaSeconds) override;
     sk::Session Run;
     sk::LookSettings Look;
+    sk::QualityPreview Preview;
+    bool UpdateGraphics(int Change, bool Accept, bool Cancel);
     void LogGraphics(const TCHAR* Reason);
     FIntPoint LastViewport = FIntPoint::ZeroValue;
     double NextGraphicsLog = 0;
@@ -53,7 +56,7 @@ class AGridRunner : public APawn
     int32 GalleryFrame = -1;
     double GalleryStart = 0;
     bool HideGalleryHud = false;
-    bool InMenu = false, HasShot = false, HasSave = false;
+    bool InMenu = false, HasShot = false;
     UPROPERTY() TObjectPtr<UCameraComponent> Eye;
     UPROPERTY() TObjectPtr<UStaticMesh> Unit;
     UPROPERTY() TObjectPtr<UMaterialInterface> Surface;

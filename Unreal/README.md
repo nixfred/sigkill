@@ -18,7 +18,7 @@ Engine and HUD are staged, first-person Vulkan SM6 captures from the packaged 0.
 
 ## Build locally on Omarchy Linux
 
-Version 0.2.5 passed editor and standalone development builds on Omarchy Linux with Unreal 5.9.0, the packaged seven-district and arena smoke test, and a headless gallery rehearsal. A short offscreen Vulkan test on an RTX 5070 Laptop GPU reproduced the 5106 × 2103 window size, recovered a saved Cinematic preset to High, switched to Epic and exited cleanly. Sustained interactive combat and frame rate remain unverified.
+Version 0.2.6 passed editor and standalone development builds on Omarchy Linux with Unreal 5.9.0, the packaged seven-district and arena smoke test, and a headless gallery rehearsal. A 20 FPS capped windowed Vulkan test on an RTX 5070 Laptop GPU opened at 1280 × 720, resized to 2491 × 2103 under tiling, previewed Epic and reverted to High after 12 seconds. It exited cleanly. Epic produced one virtual shadow map job queue overflow warning. Sustained interactive combat and uncapped performance remain unverified.
 
 Start with a prepared Linux source checkout of [Unreal Engine](https://www.unrealengine.com/ue-on-github) at `5.9.0-release`. Follow Epic's license and source setup instructions. Allow space for source, dependencies, intermediate files and shader data. Use an engine tree and local build directories on the machine where you will run the game.
 
@@ -42,7 +42,7 @@ editor="$UE/Engine/Binaries/Linux/UnrealEditor"
 ls -lh Unreal/Content/Generated/
 ```
 
-For a development check without graphics, the following command loads all seven districts and the arena with the Unreal pawn. Check the log for `SIGKILL smoke passed all 7 missions and arena`. This checks the content, instance counts and simulation with no save writes. It cannot check shader compilation, frame rate or the appearance of the renderer.
+For a development check without graphics, the following command loads all seven districts and the arena with the Unreal pawn. Check the log for `SIGKILL smoke passed all 7 missions and arena`. This checks the content, instance counts and simulation without advancing campaign progress. It cannot check shader compilation, frame rate or the appearance of the renderer.
 
 ```bash
 "$editor" "$project" -game -SigkillSmoke -nullrhi -nosound -unattended -nop4 -nosplash -stdout -benchmark -fps=60 -seconds=10
@@ -102,7 +102,9 @@ Use the stable link for normal play. Check the resolved archive above if the ver
 
 ### Graphics diagnostics
 
-The Esc menu displays the active graphics adapter. Development builds log the viewport size, quality level and GPU memory use and budget every five seconds, on resize and around preset changes. Look for `SIGKILL graphics` in `Sigkill/Saved/Logs/Sigkill.log` inside the Linux package. Add `-stdout -FullStdOutLogOutput -forcelogflush` to the launch command to follow the log in a terminal and flush each line while diagnosing a crash.
+The Esc menu displays the active graphics adapter and a live VRAM meter when the driver reports a local memory budget. Left and Right preview a preset for 12 seconds. Press Enter to save it or Esc to undo it. Waiting out the timer or exiting during the preview leaves the previous preset on disk.
+
+If startup fails after saving a preset, add `-SigkillSafe` once to reset graphics to Medium. This keeps your mission unlocks and mouse preferences. Development builds log the viewport size, quality level and GPU memory use and budget every five seconds, on resize and around preset changes. Look for `SIGKILL graphics` in `Sigkill/Saved/Logs/Sigkill.log` inside the Linux package. Add `-stdout -FullStdOutLogOutput -forcelogflush` to follow the log in a terminal and flush each line while diagnosing a crash.
 
 Tiling can expand a window beyond the requested dimensions. Unreal limits the 3D scene to the pixel count of 2560 × 1440 before upscaling and keeps the temporal history at output resolution. The HUD retains the window resolution. Gameplay presets stop at Epic. Existing Cinematic settings recover to High on launch.
 
@@ -110,7 +112,7 @@ Tiling can expand a window beyond the requested dimensions. Unreal limits the 3D
 
 | Keys | Action |
 | --- | --- |
-| Hold Space during the opener | Skip the intro |
+| Hold Space or bottom gamepad face button during the opener | Skip the intro |
 | WASD, mouse | Move and look |
 | Space, C, X | Jump, slide, crouch |
 | Left and right mouse | Fire and aim |
@@ -123,7 +125,9 @@ Tiling can expand a window beyond the requested dimensions. Unreal limits the 3D
 | Tab, R | Inspect processes and restart the mission |
 | Esc | Open or leave the session menu |
 | Menu Up or Down, Enter | Select and launch a mission or the free arena |
-| Menu Left or Right | Change graphics quality from Low through Epic |
+| Menu Left or Right, D-pad left or right | Preview graphics quality from Low through Epic |
+| Enter or bottom face button during preview | Keep the preset and stay in the menu |
+| Esc or right face button during preview | Undo the preview and stay in the menu |
 | Menu - or +, mouse wheel | Adjust mouse sensitivity from 10% to 300% in 5% steps, default 100% |
 | Menu Y or top gamepad face button | Invert vertical look for mouse and right stick, default off |
 | Menu O, Q | Replay the opener or quit |
@@ -139,7 +143,7 @@ Three CPU previews show the camera framing and 3D models with test lighting. The
 | --- | --- | --- |
 | ![Folder shaft](../docs/media/unreal/opener-60.png) | ![Mirrored cursor](../docs/media/unreal/opener-96.png) | ![Forged rail rifle](../docs/media/unreal/opener-104.png) |
 
-The first launch uses the invented `user@workstation` account and folder list. The camera drops through the directory stack, the scripted guide connects, and a copy of the player steps out of the pit. Fire when the rifle finishes printing, or wait for the automatic shot. The sequence ends in the free arena within 118 seconds of game time. Press Esc to select the campaign. Replaying the opener from the menu returns to that menu.
+The first launch uses the invented `user@workstation` account and folder list. The camera drops through the directory stack, the scripted guide connects, and a copy of the player steps out of the pit. Fire when the rifle finishes printing, or wait for the automatic shot. The sequence ends in the free arena within 118 seconds of game time. Press Esc to select the campaign. Finishing or skipping the opener once takes you straight to the session menu on future launches. Press O in the menu to replay it and return to the menu.
 
 ## Surviving Black ICE
 

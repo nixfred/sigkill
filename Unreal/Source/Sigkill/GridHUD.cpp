@@ -7,6 +7,8 @@
 #include "GameFramework/GameUserSettings.h"
 #include "Misc/ConfigCacheIni.h"
 #include "RHIGlobals.h"
+#include "DynamicRHI.h"
+#include "RHIStats.h"
 
 namespace
 {
@@ -101,20 +103,41 @@ void AGridHUD::DrawHUD()
         if (auto* Settings = UGameUserSettings::GetGameUserSettings())
         {
             const TCHAR* Presets[] = {TEXT("Custom"), TEXT("Low"), TEXT("Medium"), TEXT("High"), TEXT("Epic")};
-            const int Index = FMath::Clamp(Settings->GetOverallScalabilityLevel() + 1, 0, 4);
+            const int Quality = Pawn->Preview.active() ? Pawn->Preview.target : Settings->GetOverallScalabilityLevel();
+            const int Index = FMath::Clamp(Quality + 1, 0, 4);
             Label(TEXT("GRAPHICS   /   LEFT + RIGHT"), 825, 565, Teal);
-            Label(FString::Printf(TEXT("<   %s   >"), Presets[Index]), 825, 608, White, 1.4f);
+            Label(FString::Printf(TEXT("<   %s   >"), Presets[Index]), 825, 608,
+                  Pawn->Preview.active() ? Amber : White, 1.4f);
             Label(GRHIAdapterName.Left(42), 1050, 614, White, .85f);
         }
+        FRHIMemoryStats Memory;
+        RHIGetMemoryStats(Memory);
+        if (Memory.BudgetLocal)
+        {
+            const float Used = FMath::Min(1.f, float(Memory.UsedLocal) / float(Memory.BudgetLocal));
+            const auto Tint = Used >= .9f ? Amber : Teal;
+            Label(FString::Printf(TEXT("VRAM    %llu / %llu MiB"), Memory.UsedLocal >> 20, Memory.BudgetLocal >> 20),
+                  95, 710, Tint);
+            Rect(95, 745, 615, 5, FLinearColor(.04f, .1f, .13f));
+            Rect(95, 745, 615 * Used, 5, Tint);
+        }
+        if (Pawn->Preview.active())
+        {
+            const int Seconds = Pawn->Preview.secondsLeft(FPlatformTime::Seconds());
+            Rect(90, 781, 1150, 55, FLinearColor(.07f, .04f, .012f));
+            Label(FString::Printf(TEXT("PREVIEW   /   Reverting in %ds       Enter   keep       Esc   undo"), Seconds),
+                  110, 796, Amber, 1.1f);
+        }
+        else
+            Label(TEXT("Up / Down    select        Enter    launch        Esc    resume        O    opener        Q   "
+                       " quit"),
+                  95, 795, Teal);
         Label(TEXT("MOUSE SENSITIVITY"), 825, 672, Teal);
         Label(FString::Printf(TEXT("%d%%"), Pawn->Look.mousePercent), 1100, 672, White, 1.1f);
         Label(TEXT("- / +   or mouse wheel"), 1210, 672);
         Label(TEXT("INVERT Y"), 825, 719, Teal);
         Label(Pawn->Look.invertY ? TEXT("ON") : TEXT("OFF"), 1100, 719, White, 1.1f);
         Label(TEXT("Y   or top face button"), 1210, 719);
-        Label(TEXT("Up / Down    select        Enter    launch        Esc    resume        O    opener        Q   "
-                   " quit"),
-              95, 795, Teal);
         FString Version;
         GConfig->GetString(TEXT("/Script/EngineSettings.GeneralProjectSettings"), TEXT("ProjectVersion"), Version,
                            GGameIni);
@@ -259,7 +282,7 @@ void AGridHUD::DrawHUD()
                     Label(Type(TEXT("SIGKILL"), 113.6f, 114.5f), CX, CY - 67, Teal, 4.8f, true);
             }
         }
-        Label(TEXT("Hold Space to skip    /    Esc menu"), 50, 835, White, .8f);
+        Label(TEXT("Hold Space or bottom face button to skip    /    Esc menu"), 50, 835, White, .8f);
         return;
     }
     if (S.hurt > 0)

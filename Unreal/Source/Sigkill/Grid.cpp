@@ -18,17 +18,54 @@
 #include "Misc/ConfigCacheIni.h"
 #include "DynamicRHI.h"
 #include "RHIStats.h"
+#include "Scalability.h"
 
 namespace
 {
-constexpr int MaxPlayQuality = 3; // Epic. The film preset can exhaust Vulkan memory in one frame.
-
-void ApplyQuality(UGameUserSettings& Settings, int Quality)
+void SaveQuality(UGameUserSettings& Settings, int Quality)
 {
-    Settings.SetOverallScalabilityLevel(FMath::Clamp(Quality, 0, MaxPlayQuality));
+    Settings.SetOverallScalabilityLevel(Quality);
     Settings.ApplyNonResolutionSettings();
     Settings.SaveSettings();
 }
+}
+
+bool AGridRunner::UpdateGraphics(int Change, bool Accept, bool Cancel)
+{
+    auto* Settings = UGameUserSettings::GetGameUserSettings();
+    if (!Settings || (!Preview.active() && Scalability::IsTemporaryQualityLevelActive()))
+        return false;
+
+    using Action = sk::QualityPreview::Action;
+    const int Prior = Preview.target;
+    const auto Result = Preview.update(Settings->GetOverallScalabilityLevel(), Change, Accept, Cancel,
+                                       FPlatformTime::Seconds());
+    if (Result == Action::Preview)
+    {
+        Scalability::FQualityLevels Trial;
+        Trial.SetFromSingleQualityLevel(Preview.target);
+        // UE saves the backed-up levels while the temporary override is active.
+        if (Prior < 0)
+            Scalability::ToggleTemporaryQualityLevels(true, Trial);
+        Scalability::SetQualityLevels(Trial, true);
+        LogGraphics(TEXT("preview"));
+    }
+    else if (Result == Action::Keep || Result == Action::Revert)
+    {
+        // A normal set updates UE's backup before restoring, avoiding a second resize.
+        if (Result == Action::Keep)
+            SaveQuality(*Settings, Prior);
+        Scalability::ToggleTemporaryQualityLevels(false);
+        LogGraphics(Result == Action::Keep ? TEXT("confirmed") : TEXT("reverted"));
+    }
+    return Prior >= 0 || Preview.active();
+}
+
+void AGridRunner::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    if (Preview.active())
+        Scalability::ToggleTemporaryQualityLevels(false);
+    Super::EndPlay(EndPlayReason);
 }
 
 void AGridRunner::LogGraphics(const TCHAR* Reason)
@@ -40,7 +77,8 @@ void AGridRunner::LogGraphics(const TCHAR* Reason)
     UE_LOG(LogTemp, Display,
            TEXT("SIGKILL graphics %s: %s / %s, viewport=%dx%d, quality=%d, VRAM used/budget=%llu/%llu MiB"),
            Reason, GDynamicRHI->GetName(), *GRHIAdapterName, LastViewport.X, LastViewport.Y,
-           Settings ? Settings->GetOverallScalabilityLevel() : -1, Memory.UsedLocal >> 20, Memory.BudgetLocal >> 20);
+           Preview.active() ? Preview.target : (Settings ? Settings->GetOverallScalabilityLevel() : -1),
+           Memory.UsedLocal >> 20, Memory.BudgetLocal >> 20);
     NextGraphicsLog = FPlatformTime::Seconds() + 5.;
 #endif
 }
@@ -70,7 +108,9 @@ void AGridRunner::BeginPlay()
 {
     Super::BeginPlay();
     SetActorTransform(FTransform::Identity);
-    HasSave = GConfig->GetInt(TEXT("Sigkill"), TEXT("Unlocked"), Unlocked, GGameUserSettingsIni);
+    const bool HasSave = GConfig->GetInt(TEXT("Sigkill"), TEXT("Unlocked"), Unlocked, GGameUserSettingsIni);
+    bool SawOpener = false;
+    GConfig->GetBool(TEXT("Sigkill"), TEXT("SawOpener"), SawOpener, GGameUserSettingsIni);
     Unlocked = FMath::Clamp(Unlocked, 0, 6);
     int32 Percent = Look.mousePercent;
     GConfig->GetInt(TEXT("Sigkill"), TEXT("MouseSensitivityPercent"), Percent, GGameUserSettingsIni);
@@ -80,10 +120,16 @@ void AGridRunner::BeginPlay()
            Look.invertY ? TEXT("ON") : TEXT("OFF"));
     if (auto* Settings = UGameUserSettings::GetGameUserSettings())
     {
-        if (Settings->GetShadowQuality() > MaxPlayQuality || Settings->GetGlobalIlluminationQuality() > MaxPlayQuality)
+        if (FParse::Param(FCommandLine::Get(), TEXT("SigkillSafe")))
+        {
+            UE_LOG(LogTemp, Display, TEXT("SIGKILL graphics recovery: resetting preset to Medium"));
+            SaveQuality(*Settings, 1);
+        }
+        else if (Settings->GetShadowQuality() > sk::QualityPreview::maxQuality ||
+                 Settings->GetGlobalIlluminationQuality() > sk::QualityPreview::maxQuality)
         {
             UE_LOG(LogTemp, Warning, TEXT("SIGKILL recovering saved Cinematic preset at High"));
-            ApplyQuality(*Settings, 2);
+            SaveQuality(*Settings, 2);
         }
     }
     LogGraphics(TEXT("startup"));
@@ -151,8 +197,11 @@ void AGridRunner::BeginPlay()
         PC->bShowMouseCursor = false;
     }
     StartRun(Unlocked);
-    if (HasSave)
+    if (HasSave || SawOpener)
+    {
         InMenu = true;
+        UE_LOG(LogTemp, Display, TEXT("SIGKILL session menu: unlocked=%d"), Unlocked);
+    }
     else
     {
         Intro = .01f;
@@ -169,7 +218,7 @@ void AGridRunner::PlayCue(GridAudio::Cue Cue)
 void AGridRunner::StartRun(int32 Index, bool Arena)
 {
     InMenu = false;
-    Selected = Index;
+    Selected = Arena ? 7 : Index;
     Roll = -1;
     Intro = 0;
     HasShot = false;
@@ -262,10 +311,19 @@ void AGridRunner::Tick(float DeltaSeconds)
     auto Hold = [&](FKey K) { return PC->IsInputKeyDown(K); };
     const bool Accept = Press(EKeys::Enter) || Press(EKeys::Gamepad_FaceButton_Bottom);
     const bool Fire = Hold(EKeys::LeftMouseButton) || Hold(EKeys::Gamepad_RightTrigger);
-    if (Press(EKeys::Escape) || Press(EKeys::Gamepad_Special_Right))
+    const bool Escape = Press(EKeys::Escape) || Press(EKeys::Gamepad_Special_Right);
+    if (InMenu)
+    {
+        const int Change = int(Press(EKeys::Right) || Press(EKeys::Gamepad_DPad_Right)) -
+                           int(Press(EKeys::Left) || Press(EKeys::Gamepad_DPad_Left));
+        if (UpdateGraphics(Change, Accept, Escape || Press(EKeys::Gamepad_FaceButton_Right)))
+            return;
+    }
+    if (Escape)
     {
         InMenu = !InMenu;
-        Selected = Run.level;
+        Selected = Run.arena ? 7 : Run.level;
+        return;
     }
     if (InMenu)
     {
@@ -281,21 +339,6 @@ void AGridRunner::Tick(float DeltaSeconds)
             GConfig->SetInt(TEXT("Sigkill"), TEXT("MouseSensitivityPercent"), Look.mousePercent, GGameUserSettingsIni);
             GConfig->SetBool(TEXT("Sigkill"), TEXT("InvertY"), Look.invertY, GGameUserSettingsIni);
             GConfig->Flush(false, GGameUserSettingsIni);
-        }
-        if (auto* Settings = UGameUserSettings::GetGameUserSettings())
-        {
-            const int Change = int(Press(EKeys::Right)) - int(Press(EKeys::Left));
-            if (Change)
-            {
-                const int Quality = Settings->GetOverallScalabilityLevel();
-                const int Target = Quality < 0 ? 2 : FMath::Clamp(Quality + Change, 0, MaxPlayQuality);
-                if (Quality != Target)
-                {
-                    LogGraphics(TEXT("before preset change"));
-                    ApplyQuality(*Settings, Target);
-                    LogGraphics(TEXT("applied preset"));
-                }
-            }
         }
         if (Press(EKeys::Up) || Press(EKeys::Gamepad_DPad_Up))
             Selected = (Selected + 7) % 8;
@@ -326,7 +369,7 @@ void AGridRunner::Tick(float DeltaSeconds)
     }
     if (Intro > 0)
     {
-        Skip = Hold(EKeys::SpaceBar) ? Skip + Dt : 0;
+        Skip = Hold(EKeys::SpaceBar) || Hold(EKeys::Gamepad_FaceButton_Bottom) ? Skip + Dt : 0;
         Intro += Dt;
         if (!HasShot && sk::Opening::fire(Intro, Fire))
         {
@@ -340,6 +383,9 @@ void AGridRunner::Tick(float DeltaSeconds)
         if (Skip >= 1 || Intro >= sk::Opening::End)
         {
             const bool Replay = Run.events.count("opener:replay") > 0;
+            GConfig->SetBool(TEXT("Sigkill"), TEXT("SawOpener"), true, GGameUserSettingsIni);
+            GConfig->Flush(false, GGameUserSettingsIni);
+            UE_LOG(LogTemp, Display, TEXT("SIGKILL opener finished: %s"), Replay ? TEXT("menu") : TEXT("arena"));
             StartRun(0, !Replay);
             InMenu = Replay;
             return;

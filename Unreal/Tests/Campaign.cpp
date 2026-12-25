@@ -4,6 +4,29 @@
 #include <iostream>
 using namespace sk;
 
+static void checkQualityPreview()
+{
+    using Act = QualityPreview::Action;
+    QualityPreview p;
+    assert(!p.active() && p.secondsLeft(0) == 0);
+    assert(p.update(0, -1, false, false, 1) == Act::None && !p.active());
+    assert(p.update(3, 1, false, false, 1) == Act::None && !p.active());
+    assert(p.update(1, 1, false, false, 10) == Act::Preview && p.target == 2);
+    assert(p.secondsLeft(10.01) == 12 && p.secondsLeft(21.99) == 1 && p.secondsLeft(22) == 0);
+    assert(p.update(1, 1, false, false, 15) == Act::Preview && p.target == 3 && p.deadline == 27);
+    assert(p.update(1, 1, false, false, 16) == Act::None && p.deadline == 27);
+    assert(p.update(1, -1, false, false, 17) == Act::Preview && p.target == 2);
+    assert(p.update(1, -1, false, false, 18) == Act::Revert && !p.active());
+    assert(p.update(2, -1, false, false, 30) == Act::Preview && p.target == 1);
+    assert(p.update(2, 0, true, false, 41.99) == Act::Keep && !p.active());
+    assert(p.update(2, 1, false, false, 50) == Act::Preview);
+    assert(p.update(2, 0, true, true, 55) == Act::Revert && !p.active());
+    assert(p.update(2, 1, false, false, 60) == Act::Preview);
+    assert(p.update(2, 0, true, false, 72) == Act::Revert && !p.active());
+    assert(p.update(-1, 1, false, false, 80) == Act::Preview && p.target == 2);
+    assert(p.update(-1, 0, false, false, 95) == Act::Revert && !p.active());
+}
+
 static void checkLook()
 {
     auto near = [](double a, double b) { return std::abs(a - b) < 1e-12; };
@@ -235,6 +258,7 @@ static void checkAudit()
 // Use the public movement and weapon inputs for the independent combat checks below.
 int main()
 {
+    checkQualityPreview();
     checkLook();
     checkArsenal();
     checkOpening();

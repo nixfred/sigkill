@@ -47,6 +47,38 @@ struct LookSettings
             in.dy = -in.dy;
     }
 };
+struct QualityPreview
+{
+    enum class Action { None, Preview, Revert, Keep };
+    static constexpr int maxQuality = 3; // Epic. Cinematic can exhaust Vulkan memory in one frame.
+    int target = -1;
+    double deadline = 0;
+
+    bool active() const { return target >= 0; }
+    int secondsLeft(double now) const { return active() ? int(std::ceil(std::max(0., deadline - now))) : 0; }
+    Action update(int saved, int change, bool accept, bool cancel, double now)
+    {
+        if (active() && (cancel || now >= deadline || accept))
+        {
+            target = -1;
+            return cancel || now >= deadline ? Action::Revert : Action::Keep;
+        }
+        if (!change || cancel || accept)
+            return Action::None;
+        const int current = active() ? target : saved;
+        const int next = current < 0 ? 2 : std::clamp(current + change, 0, maxQuality);
+        if (next == current)
+            return Action::None;
+        if (next == saved)
+        {
+            target = -1;
+            return Action::Revert;
+        }
+        target = next;
+        deadline = now + 12.;
+        return Action::Preview;
+    }
+};
 struct Foe
 {
     const Wave* wave;
