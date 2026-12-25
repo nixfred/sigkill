@@ -51,6 +51,10 @@ void AGridRunner::SetupScene()
         Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Batch->SetStaticMesh(Unit);
         Batch->SetCastShadow(!Lit);
+        // The moving batches rebuild every frame, including the near-camera weapon.
+        // Keep their direct shadows and screen traces, but bake only district
+        // geometry into Lumen's software distance field.
+        Batch->SetAffectDistanceFieldLighting(i < sk::Count);
         auto* Mat = UMaterialInstanceDynamic::Create(Surface, this);
         Mat->SetVectorParameterValue(TEXT("Alloy"), Pigments[Id]);
         Mat->SetScalarParameterValue(TEXT("Metal"), Lit ? .14f : .71f);

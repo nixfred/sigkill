@@ -3,6 +3,42 @@
 
 namespace sk
 {
+// Wall time between gameplay ticks, independent of the simulation step and any time dilation.
+struct FrameTimes
+{
+    std::vector<double> samples;
+    int count() const { return int(samples.size()); }
+    void add(double seconds)
+    {
+        if (seconds > 0 && std::isfinite(seconds))
+            samples.push_back(seconds);
+    }
+    double meanFps() const
+    {
+        double total = 0;
+        for (double seconds : samples)
+            total += seconds;
+        return total > 0 ? count() / total : 0;
+    }
+    double worstMs() const
+    {
+        return samples.empty() ? 0 : 1000 * *std::max_element(samples.begin(), samples.end());
+    }
+    double p95Ms() const
+    {
+        if (samples.empty())
+            return 0;
+        auto sorted = samples;
+        const auto index = sorted.size() - 1 - sorted.size() / 20;
+        std::nth_element(sorted.begin(), sorted.begin() + index, sorted.end());
+        return 1000 * sorted[index];
+    }
+    int stalls() const
+    {
+        return int(std::count_if(samples.begin(), samples.end(), [](double t) { return t > .1; }));
+    }
+};
+
 // The bot reads the world like a HUD. Only controller inputs cross back into the game.
 inline Input playthroughInput(const Session& s)
 {
@@ -88,6 +124,7 @@ inline Input playthroughInput(const Session& s)
 // Stop immediately on a skipped objective, death, invalid pose or stalled mission.
 struct Playthrough
 {
+    int singleDistrict = -1;
     int ticks = 0;
     int objectives = 0;
     int kills = 0;
@@ -97,7 +134,8 @@ struct Playthrough
     {
         const int goals = int(s.mission().goals.size());
         const int before = s.step;
-        if (story().size() != 7 || before < 0 || before >= goals || (!ticks && before != 0) ||
+        if ((singleDistrict >= 0 && singleDistrict != s.level) || story().size() != 7 ||
+            before < 0 || before >= goals || (!ticks && before != 0) ||
             ticks >= 60 * 360 || s.dead || s.won)
             return Result::Failed;
         const Input in = playthroughInput(s);
@@ -117,6 +155,8 @@ struct Playthrough
         objectives += goals;
         kills += s.kills;
         ticks = 0;
+        if (singleDistrict >= 0)
+            return Result::Passed;
         if (s.level + 1 < int(story().size()))
             return Result::Next;
         return objectives == 49 ? Result::Passed : Result::Failed;

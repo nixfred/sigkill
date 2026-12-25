@@ -61,6 +61,8 @@ class AGridRunner : public APawn
     bool HideGalleryHud = false;
 #if !UE_BUILD_SHIPPING
     sk::Playthrough CombatTest;
+    sk::FrameTimes CombatTiming;
+    double LastCombatTick = 0;
     int32 CombatSteps = 0, CombatFrames = 0, CombatCaptures = 0;
     bool CaptureCombat = false;
     void TickPlaythrough();

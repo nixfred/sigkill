@@ -1,8 +1,49 @@
 #include "Session.h"
+#include "Playthrough.h"
 #include "District.h"
 #include <cassert>
 #include <iostream>
+#include <limits>
 using namespace sk;
+
+static void checkBenchmark()
+{
+    FrameTimes times;
+    times.add(0);
+    times.add(-.01);
+    times.add(std::numeric_limits<double>::quiet_NaN());
+    times.add(std::numeric_limits<double>::infinity());
+    assert(!times.count() && !times.meanFps() && !times.worstMs() && !times.p95Ms() && !times.stalls());
+    times.add(.15);
+    times.add(.1);
+    times.add(.1001);
+    for (int i = 0; i < 17; ++i)
+        times.add(.01);
+    assert(times.count() == 20 && times.stalls() == 2);
+    assert(std::abs(times.meanFps() - 20 / .5201) < 1e-6);
+    assert(std::abs(times.p95Ms() - 100.1) < 1e-6 && times.worstMs() == 150);
+    times.samples.clear();
+    times.add(.05);
+    assert(times.p95Ms() == 50 && times.stalls() == 0);
+
+    Session s;
+    Playthrough test;
+    test.singleDistrict = 6;
+    s.begin(0);
+    assert(test.advance(s) == Playthrough::Result::Failed);
+    s.begin(6);
+    auto result = Playthrough::Result::Playing;
+    while (result == Playthrough::Result::Playing)
+        result = test.advance(s);
+    assert(result == Playthrough::Result::Passed && s.won && test.objectives == 6);
+    // A full campaign must never pass after playing the final mission alone.
+    test = {};
+    s.begin(6);
+    do
+        result = test.advance(s);
+    while (result == Playthrough::Result::Playing);
+    assert(result == Playthrough::Result::Failed && s.won);
+}
 
 static void checkQualityPreview()
 {
@@ -258,6 +299,7 @@ static void checkAudit()
 // Use the public movement and weapon inputs for the independent combat checks below.
 int main()
 {
+    checkBenchmark();
     checkQualityPreview();
     checkLook();
     checkArsenal();

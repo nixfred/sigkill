@@ -149,12 +149,23 @@ void AGridRunner::BeginPlay()
         CombatSteps = 3;
         FParse::Value(FCommandLine::Get(), TEXT("SigkillSteps="), CombatSteps);
         CombatSteps = FMath::Clamp(CombatSteps, 1, 12);
+        int32 District = 0;
+        if (FParse::Value(FCommandLine::Get(), TEXT("SigkillDistrict="), District))
+        {
+            if (District < 1 || District > int32(sk::story().size()))
+            {
+                UE_LOG(LogTemp, Error, TEXT("SIGKILL expected a district from 1 through 7"));
+                FPlatformMisc::RequestExitWithStatus(false, 1);
+                return;
+            }
+            CombatTest.singleDistrict = District - 1;
+        }
         CaptureCombat = FParse::Param(FCommandLine::Get(), TEXT("SigkillCaptures")) &&
                         !FParse::Param(FCommandLine::Get(), TEXT("nullrhi"));
         if (auto* PC = Cast<APlayerController>(GetController()))
             PC->SetInputMode(FInputModeUIOnly());
         UE_LOG(LogTemp, Display, TEXT("SIGKILL combat starting with %d steps per frame"), CombatSteps);
-        StartRun(0);
+        StartRun(FMath::Max(0, CombatTest.singleDistrict));
         return;
     }
     // Explicit visual regression mode. Capture the game viewport only.
@@ -244,6 +255,10 @@ void AGridRunner::StartRun(int32 Index, bool Arena)
 #if !UE_BUILD_SHIPPING
 void AGridRunner::TickPlaythrough()
 {
+    const double Now = FPlatformTime::Seconds();
+    if (LastCombatTick > 0)
+        CombatTiming.add(Now - LastCombatTick);
+    LastCombatTick = Now;
     using Result = sk::Playthrough::Result;
     const auto OldStyle = Run.style;
     ++CombatFrames;
@@ -269,14 +284,28 @@ void AGridRunner::TickPlaythrough()
     }
     UE_LOG(LogTemp, Display, TEXT("SIGKILL combat district=%d time=%.2f kills=%d objectives=%d"),
            Run.level + 1, Run.clock, Run.kills, CombatTest.objectives);
+    UE_LOG(LogTemp, Display,
+           TEXT("SIGKILL timing district=%d samples=%d fps=%.2f p95_ms=%.2f worst_ms=%.2f over_100ms=%d"),
+           Run.level + 1, CombatTiming.count(), CombatTiming.meanFps(), CombatTiming.p95Ms(),
+           CombatTiming.worstMs(), CombatTiming.stalls());
     if (State == Result::Next)
     {
+        CombatTiming.samples.clear();
+        LastCombatTick = 0;
         CombatCaptures = 0;
         StartRun(Run.level + 1);
         return;
     }
-    UE_LOG(LogTemp, Display, TEXT("SIGKILL combat passed missions=%d objectives=%d kills=%d frames=%d"),
-           Run.level + 1, CombatTest.objectives, CombatTest.kills, CombatFrames);
+    if (CombatTest.singleDistrict >= 0)
+    {
+        UE_LOG(LogTemp, Display, TEXT("SIGKILL district test passed district=%d objectives=%d kills=%d frames=%d"),
+               Run.level + 1, CombatTest.objectives, CombatTest.kills, CombatFrames);
+    }
+    else
+    {
+        UE_LOG(LogTemp, Display, TEXT("SIGKILL combat passed missions=%d objectives=%d kills=%d frames=%d"),
+               Run.level + 1, CombatTest.objectives, CombatTest.kills, CombatFrames);
+    }
     FPlatformMisc::RequestExit(false);
 }
 #endif

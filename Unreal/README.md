@@ -18,11 +18,11 @@ Combat opens on the automated playthrough. Engine and HUD show staged views with
 
 ## Build locally on Omarchy Linux
 
-Version 0.2.7 passed the editor and standalone Development builds on Omarchy Linux with Unreal 5.9.0. The packaged game loaded all seven districts and the arena. On an RTX 5070 Laptop GPU, the Epic playthrough at 1920 × 1080 completed 49 objectives and 154 kills over 5,081 frames. Five-second VRAM samples ranged from 2,009 to 2,100 MiB. The 20 FPS test cap is not a performance guarantee. The final fight dropped as low as 28 frames in a five-second interval while capturing screenshots.
+Version 0.2.8 passed editor and standalone Development builds on Omarchy Linux with Unreal 5.9.0. A packaged Vulkan playthrough on an RTX 5070 Laptop GPU completed all seven missions, 49 objectives and 154 kills. The 5106 × 2103 offscreen launch reached the free arena. Neither run reported unfreed Vulkan buffers on exit.
 
-The High preset completed the same campaign in 2,542 frames with six steps per frame and screenshots off. It averaged about 20 FPS under the cap. Its VRAM samples ranged from 1,490 to 1,535 MiB. Start with High for playtesting. These runs used different simulation speeds and capture settings, so they do not measure the performance difference between presets.
+**Start with High.** In separate offscreen Core Lattice runs at 1920 × 1080 with a 60 FPS cap, High averaged 56.06 FPS with two intervals over 100 ms. Epic averaged 24.88 FPS with six. Each run used one simulation step per frame, no screenshots and no audio. GPU power varied between runs. A tiled window may be much larger than the requested size.
 
-A separate windowed test reverted Epic to High after 12 seconds. An offscreen Epic run held the output at 5106 × 2103 for 20 seconds and reached the free arena. Neither reproduced the previous shadow queue warning or allocation crash. Unreal still reported unfreed Vulkan buffers at shutdown. Uncapped performance, manual controls and longer sessions need further testing.
+For an automated regression check, versions 0.2.7 and 0.2.8 ran the same 1920 × 1080 Epic campaign with 12 simulation steps per frame, a 20 FPS cap, GPU profiling and screenshots off. Across 1,263 comparable CSV frames after startup, the count above 100 ms fell from 51 to zero. Five-second VRAM samples in 0.2.8 ranged from 2,063 to 2,317 MiB. This measures accelerated playback under a cap. Manual controls, sound and extended interactive performance still need playtesting.
 
 Start with a prepared Linux source checkout of [Unreal Engine](https://www.unrealengine.com/ue-on-github) at `5.9.0-release`. Follow Epic's license and source setup instructions. Allow space for source, dependencies, intermediate files and shader data. Use an engine tree and local build directories on the machine where you will run the game.
 
@@ -102,6 +102,21 @@ profile=$(mktemp -d)
 ```
 
 Each frame advances 1 to 12 simulation steps at 60 Hz. The default of three steps per frame approximates real time at 20 FPS. Captures are optional and saved under the profile's `Saved/Screenshots/Linux` directory when enemies are present. Use the regular launcher to check mouse feel and audio.
+
+### Measure a single fight
+
+Add `-SigkillDistrict=1` through `-SigkillDistrict=7` to the playthrough to run one mission. For example, this command plays the Core Lattice without screenshot stalls. It uses a fresh profile. Set the desired graphics quality in that profile before comparing presets.
+
+```bash
+profile=$(mktemp -d)
+"$game" -SigkillPlaythrough -SigkillDistrict=7 -SigkillSteps=3 -vulkan -sm6 \
+  -RenderOffScreen -ForceRes -windowed -ResX=1920 -ResY=1080 \
+  -nosound -unattended -stdout "-UserDir=$profile" -ExecCmds="t.MaxFPS 20"
+```
+
+Check for `SIGKILL district test passed district=7`. A single district has its own success message so it cannot satisfy a campaign check. Each `SIGKILL timing` line measures wall time between consecutive ticks within that mission. It includes frame limiting and screenshot work, excludes the load between missions, and reports mean FPS, 95th percentile, worst interval and how many intervals exceeded 100 ms. Headless timing does not measure graphics performance.
+
+Epic uses half-width, half-height Lumen reflection tracing with Epic reconstruction. To compare full-resolution tracing for one Development session, use `-ExecCmds="t.MaxFPS 20,r.Lumen.Reflections.DownsampleFactor 1"` with the same Epic profile. Leave other settings unchanged and compare runs with captures off.
 
 ### Keep one Linux launch command across builds
 

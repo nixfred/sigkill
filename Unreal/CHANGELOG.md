@@ -1,5 +1,12 @@
 # Unreal port changelog
 
+## 0.2.8 · 2026-12-25
+
+- Kept the district in Lumen's distance field and removed rapidly changing instances from it. Moving objects retain direct shadows and screen traces. Their indirect lighting and reflections can differ when they move off screen.
+- Epic now traces reflections at half resolution per axis and reconstructs them at Epic quality. The main scene resolution stays the same.
+- Switched to the regular Vulkan allocator to avoid pending transient buffers at shutdown. This uses more video memory.
+- Development playthroughs now log frame times for each mission. Use `-SigkillPlaythrough -SigkillDistrict=7` to reproduce the final fight in isolation.
+
 ## 0.2.7 · 2026-12-25
 
 Milestone `milestone/sigkill-unreal-combat-2026-12-25`
