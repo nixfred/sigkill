@@ -144,6 +144,19 @@ void AGridRunner::BeginPlay()
     UE_LOG(LogTemp, Display, TEXT("SIGKILL runner initialized. %d light sources, %d mesh batches"), Lamps.Num(),
            Meshes.Num());
 #if !UE_BUILD_SHIPPING
+    if (FParse::Param(FCommandLine::Get(), TEXT("SigkillPlaythrough")))
+    {
+        CombatSteps = 3;
+        FParse::Value(FCommandLine::Get(), TEXT("SigkillSteps="), CombatSteps);
+        CombatSteps = FMath::Clamp(CombatSteps, 1, 12);
+        CaptureCombat = FParse::Param(FCommandLine::Get(), TEXT("SigkillCaptures")) &&
+                        !FParse::Param(FCommandLine::Get(), TEXT("nullrhi"));
+        if (auto* PC = Cast<APlayerController>(GetController()))
+            PC->SetInputMode(FInputModeUIOnly());
+        UE_LOG(LogTemp, Display, TEXT("SIGKILL combat starting with %d steps per frame"), CombatSteps);
+        StartRun(0);
+        return;
+    }
     // Explicit visual regression mode. Capture the game viewport only.
     if (FParse::Param(FCommandLine::Get(), TEXT("SigkillGallery")))
     {
@@ -228,6 +241,46 @@ void AGridRunner::StartRun(int32 Index, bool Arena)
     Eye->SetFieldOfView(94);
     DrawScene(true);
 }
+#if !UE_BUILD_SHIPPING
+void AGridRunner::TickPlaythrough()
+{
+    using Result = sk::Playthrough::Result;
+    const auto OldStyle = Run.style;
+    ++CombatFrames;
+    Result State = Result::Playing;
+    for (int32 Step = 0; Step < CombatSteps && State == Result::Playing; ++Step)
+        State = CombatTest.advance(Run);
+    if (State == Result::Failed)
+    {
+        UE_LOG(LogTemp, Error, TEXT("SIGKILL combat failed district=%d objective=%d tick=%d HP=%.1f"),
+               Run.level + 1, Run.step + 1, CombatTest.ticks, Run.health);
+        FPlatformMisc::RequestExitWithStatus(false, 1);
+        return;
+    }
+    UpdateView(OldStyle != Run.style);
+    if (State == Result::Playing)
+    {
+        if (CaptureCombat && CombatCaptures < 3 && Run.clock >= 3. + 4. * CombatCaptures && !Run.enemies.empty())
+        {
+            const FString Label = FString::Printf(TEXT("Combat-%02d-%d"), Run.level + 1, ++CombatCaptures);
+            FScreenshotRequest::RequestScreenshot(Label, false, true, false, FIntRect(), true);
+        }
+        return;
+    }
+    UE_LOG(LogTemp, Display, TEXT("SIGKILL combat district=%d time=%.2f kills=%d objectives=%d"),
+           Run.level + 1, Run.clock, Run.kills, CombatTest.objectives);
+    if (State == Result::Next)
+    {
+        CombatCaptures = 0;
+        StartRun(Run.level + 1);
+        return;
+    }
+    UE_LOG(LogTemp, Display, TEXT("SIGKILL combat passed missions=%d objectives=%d kills=%d frames=%d"),
+           Run.level + 1, CombatTest.objectives, CombatTest.kills, CombatFrames);
+    FPlatformMisc::RequestExit(false);
+}
+#endif
+
 void AGridRunner::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
@@ -242,6 +295,12 @@ void AGridRunner::Tick(float DeltaSeconds)
         const bool Resized = Viewport != LastViewport;
         LastViewport = Viewport;
         LogGraphics(Resized ? TEXT("resize") : TEXT("sample"));
+    }
+    // Bypass physical input and progress persistence, while using the gameplay camera and renderer.
+    if (CombatSteps)
+    {
+        TickPlaythrough();
+        return;
     }
     if (GalleryFrame >= 0)
     {
@@ -482,11 +541,16 @@ void AGridRunner::Tick(float DeltaSeconds)
         GConfig->SetInt(TEXT("Sigkill"), TEXT("Unlocked"), Unlocked, GGameUserSettingsIni);
         GConfig->Flush(false, GGameUserSettingsIni);
     }
+    UpdateView(OldStyle != Run.style);
+}
+
+void AGridRunner::UpdateView(bool Rebuild)
+{
     const auto P = Run.eye();
     const double Speed = Run.velocity.flat().len();
     Eye->SetWorldLocationAndRotation(FVector(P.x, P.y, P.z + .003 * Speed * sin(Run.age * 11)) * 100.,
                                      FRotator(Run.pitch * 360 / sk::tau, Run.yaw * 360 / sk::tau, 0));
     Eye->SetFieldOfView(
         float((94 + FMath::Min(9., Speed * .55 + (Run.slide > 0 ? 4. : 0.))) * (1 - .3 * Run.ads)));
-    DrawScene(OldStyle != Run.style);
+    DrawScene(Rebuild);
 }

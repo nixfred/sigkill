@@ -1,5 +1,14 @@
 # Unreal port changelog
 
+## 0.2.7 · 2026-12-25
+
+Milestone `milestone/sigkill-unreal-combat-2026-12-25`
+
+- Switched the instanced districts to conventional shadow maps. The Epic preview no longer overflowed the virtual shadow queue on the test laptop. Lumen, reflections and TSR remain enabled.
+- Added a Development-only campaign playthrough using the portable input driver, the game camera and the renderer. It checks all 49 objectives without unlocking missions in the player profile.
+- Captured all seven missions on Linux. The gallery now opens on automated combat and includes both staged views for every district.
+- Verified a 5106 × 2103 arena launch, automatic graphics rollback, and saved sensitivity and Invert Y in isolated profiles. Epic still slowed down during the final fight. Vulkan logged buffer warnings at exit.
+
 ## 0.2.6 · 2026-12-25
 
 - Preview a graphics preset for 12 seconds before saving it. Enter keeps it, Esc cancels, and closing the game during preview preserves the last saved preset.

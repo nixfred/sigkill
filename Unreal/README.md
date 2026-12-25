@@ -6,19 +6,23 @@ An experimental native Linux port of the single-player game. This directory is a
 
 Open [the gallery](../docs/unreal.html) from a local checkout in Brave. Use arrows or **1** through **7** for missions, **G** to cycle sources, **F** for fullscreen and **H** to hide the interface.
 
-Engine and HUD are staged, first-person Vulkan SM6 captures from the packaged 0.2.3 game on Linux. They cover missions 02 through 06. The first scene showed only fog and lights during startup and the capture timed out before mission 07. Concept shows the seven AI-generated targets from the [art prompts](../docs/media/unreal/prompts.txt). Geometry shows the C++ models posed in an offline CPU renderer with test lighting.
+Combat opens on the automated playthrough. Engine and HUD show staged views with the interface hidden or visible. All three sets come from the packaged 0.2.7 Linux game at 1920 × 1080 on Vulkan SM6, Epic quality. Concept shows the seven AI-generated targets from the [art prompts](../docs/media/unreal/prompts.txt). Geometry shows the C++ models posed in an offline CPU renderer with test lighting.
 
 ## Scope
 
 - The first pass covers the opener, seven missions from `login` through `kill -9`, the scripted guide and auditor, the final credit sequence, and a free arena.
 - [Story.cpp](Source/Sigkill/Story.cpp) holds a snapshot of the original authored mission, weapon, district and credit data from `b7d4e2e`. Changes to Godot resources require a corresponding update here.
-- The simulation uses metres and radians. [Renderer.cpp](Source/Sigkill/Renderer.cpp) converts to Unreal coordinates, batches moving and static pieces separately, and manages the lights and fog. The project targets Vulkan SM6, Lumen with software tracing, virtual shadow maps and TSR. Software tracing still requires a graphics device for normal play.
+- The simulation uses metres and radians. [Renderer.cpp](Source/Sigkill/Renderer.cpp) converts to Unreal coordinates, batches moving and static pieces separately, and manages the lights and fog. The project targets Vulkan SM6, Lumen with software tracing, conventional shadow maps and TSR. Software tracing still requires a graphics device for normal play.
 - The editor generates the circuit material and imports the local combat effects into `Content/Generated`. The geometry, animation, mix, encounter tuning and level layouts are early approximations. The visual target still requires detailed art, lighting work and in-engine performance testing.
 - Multiplayer, online services, live AI, machine data, optional world modes, skin and mod progression, the full settings suite and music remain outside this build. Use the Godot version for the full feature set.
 
 ## Build locally on Omarchy Linux
 
-Version 0.2.6 passed editor and standalone development builds on Omarchy Linux with Unreal 5.9.0, the packaged seven-district and arena smoke test, and a headless gallery rehearsal. A 20 FPS capped windowed Vulkan test on an RTX 5070 Laptop GPU opened at 1280 × 720, resized to 2491 × 2103 under tiling, previewed Epic and reverted to High after 12 seconds. It exited cleanly. Epic produced one virtual shadow map job queue overflow warning. Sustained interactive combat and uncapped performance remain unverified.
+Version 0.2.7 passed the editor and standalone Development builds on Omarchy Linux with Unreal 5.9.0. The packaged game loaded all seven districts and the arena. On an RTX 5070 Laptop GPU, the Epic playthrough at 1920 × 1080 completed 49 objectives and 154 kills over 5,081 frames. Five-second VRAM samples ranged from 2,009 to 2,100 MiB. The 20 FPS test cap is not a performance guarantee. The final fight dropped as low as 28 frames in a five-second interval while capturing screenshots.
+
+The High preset completed the same campaign in 2,542 frames with six steps per frame and screenshots off. It averaged about 20 FPS under the cap. Its VRAM samples ranged from 1,490 to 1,535 MiB. Start with High for playtesting. These runs used different simulation speeds and capture settings, so they do not measure the performance difference between presets.
+
+A separate windowed test reverted Epic to High after 12 seconds. An offscreen Epic run held the output at 5106 × 2103 for 20 seconds and reached the free arena. Neither reproduced the previous shadow queue warning or allocation crash. Unreal still reported unfreed Vulkan buffers at shutdown. Uncapped performance, manual controls and longer sessions need further testing.
 
 Start with a prepared Linux source checkout of [Unreal Engine](https://www.unrealengine.com/ue-on-github) at `5.9.0-release`. Follow Epic's license and source setup instructions. Allow space for source, dependencies, intermediate files and shader data. Use an engine tree and local build directories on the machine where you will run the game.
 
@@ -77,9 +81,27 @@ Allow local IPv6 for AutomationTool if Zen uses `[::1]`. Test the archive before
 game="$PWD/Unreal/Saved/Archive/Linux/Sigkill.sh"
 "$game" -SigkillSmoke -nullrhi -nosound -unattended -stdout
 "$game" -SigkillGallery -nullrhi -nosound -unattended -stdout
+profile=$(mktemp -d)
+"$game" -SigkillPlaythrough -SigkillSteps=1 -nullrhi -benchmark -fps=60 \
+  -nosound -unattended -stdout "-UserDir=$profile"
 ```
 
 The gallery rehearsal logs 14 capture points over 154 frames without writing images. For staged screenshots, add `-SigkillGallery -nosound` in Development on a Vulkan desktop. It waits for visible mesh instances, captures pairs with and without the HUD, and requests exit after the last scene or 20 seconds of game time measured by the platform clock.
+
+### Test combat with the packaged renderer
+
+The Development build shares [the input driver](Source/Sigkill/Playthrough.h) with the portable tests. It starts at mission 01, aims from the simulation state, and advances only after a win. A death, skipped objective, invalid pose or six-minute mission timeout fails the run. Look for `SIGKILL combat passed missions=7 objectives=49` in the log. A timed exit alone does not prove completion.
+
+On a Vulkan desktop, use a separate test profile for graphics and captures. The following run uses the normal game camera and HUD. It bypasses the physical input adapter, menus and progress writes.
+
+```bash
+profile=$(mktemp -d)
+"$game" -SigkillPlaythrough -SigkillSteps=3 -SigkillCaptures -vulkan -sm6 \
+  -RenderOffScreen -ForceRes -windowed -ResX=1920 -ResY=1080 \
+  -nosound -unattended -stdout "-UserDir=$profile" -ExecCmds="t.MaxFPS 20"
+```
+
+Each frame advances 1 to 12 simulation steps at 60 Hz. The default of three steps per frame approximates real time at 20 FPS. Captures are optional and saved under the profile's `Saved/Screenshots/Linux` directory when enemies are present. Use the regular launcher to check mouse feel and audio.
 
 ### Keep one Linux launch command across builds
 

@@ -4,6 +4,9 @@
 #include "GameFramework/HUD.h"
 #include "GameFramework/Pawn.h"
 #include "Session.h"
+#if !UE_BUILD_SHIPPING
+#include "Playthrough.h"
+#endif
 #include "Grid.generated.h"
 
 class UInstancedStaticMeshComponent;
@@ -56,6 +59,12 @@ class AGridRunner : public APawn
     int32 GalleryFrame = -1;
     double GalleryStart = 0;
     bool HideGalleryHud = false;
+#if !UE_BUILD_SHIPPING
+    sk::Playthrough CombatTest;
+    int32 CombatSteps = 0, CombatFrames = 0, CombatCaptures = 0;
+    bool CaptureCombat = false;
+    void TickPlaythrough();
+#endif
     bool InMenu = false, HasShot = false;
     UPROPERTY() TObjectPtr<UCameraComponent> Eye;
     UPROPERTY() TObjectPtr<UStaticMesh> Unit;
@@ -67,6 +76,7 @@ class AGridRunner : public APawn
     UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> Meshes;
     TArray<TArray<FTransform>> Batches;
     void StartRun(int32 Index, bool Arena = false);
+    void UpdateView(bool Rebuild);
     void SetupScene();
     void DrawScene(bool Rebuild);
     void RefreshLights();
